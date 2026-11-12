@@ -102,8 +102,8 @@ export interface PermissionSubject {
 
 /**
  * 업무 권한마다 그 일을 하는 부서 (2026-11-12 요구사항: 생산 수신 확인은 생산부서 계정에서만 누른다(기본 흐름, 예외 없음)).
- * 직원 모두가 모든 탭을 보지만(WORK_PERMISSIONS), 일은 그 부서 계정만 한다 — 관리자(마스터)도 마찬가지다.
- * 관리자는 사용자 · 마스터 관리와 전체 보기만 한다. 발주서 확인은 여기에 더해 지목된 담당자 본인만 한다.
+ * 직원 모두가 모든 탭을 보지만(WORK_PERMISSIONS), 일은 그 부서 계정만 한다. 발주서 확인은 여기에 더해 지목된 담당자 본인만 한다.
+ * 관리자(마스터)는 부서 · 담당자와 상관없이 전부 한다 (2026-11-12 요청).
  */
 // ERP 엑셀 생성(DG 프리즘 포함)은 부서와 상관없이 누구나 쓴다 (2026-11-12 요청).
 // 만든 결과를 발주 건에 저장하는 것은 여전히 order:process + 지목된 담당자 본인만이다.
@@ -133,6 +133,7 @@ export function canViewAny(user: PermissionSubject, permissions: string | readon
  * 부서가 정해진 업무 권한은 권한이 있고 그 부서 계정이어야 한다. 나머지(보기 · 관리)는 canView 와 같다.
  */
 export function hasPermission(user: PermissionSubject, permission: string): boolean {
+  if (user.role === 'master') return true;
   const dept = PERMISSION_DEPT[permission];
   if (!dept) return canView(user, permission);
   return (user.permissions ?? []).includes(permission) && deptOf(user.department) === dept;
