@@ -58,6 +58,8 @@ import ReconcilePanel from './ReconcilePanel';
 import SheetEditor from './SheetEditor';
 import SpecSheetPreview from './SpecSheetPreview';
 import Segmented from '@/components/ui/segmented';
+import VisualOrderReader, { type VisualSource } from './VisualOrderReader';
+import { isVisualOrder, previewKind } from '@/lib/purchase-order/preview';
 import ColumnMapper from './ColumnMapper';
 import DgPrismPanel from './DgPrismPanel';
 import { editLocation, keysToRanges, sheetTextForAi, type AiPackagingRequest, type AiPlan, type AppliedPlan } from '@/lib/erp/ai-packaging';
@@ -100,7 +102,7 @@ interface LoadedFile { key: number; name: string; wb: XLSX.WorkBook }
 /** 시트 하나 — 여러 파일에 같은 이름의 시트가 있을 수 있어 열쇠는 "파일 열쇠::시트 이름" */
 interface SheetRef { id: string; fileKey: number; sheet: string; label: string; rows: number }
 
-export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: PurchaseOrderSource } = {}) {
+export default function ErpUploadBuilder({ purchaseOrder, initialFileId }: { purchaseOrder?: PurchaseOrderSource; initialFileId?: string } = {}) {
   const router = useRouter();
   /** 저장소에서 발주서를 받는 중 (조각 n/총) */
   const [fetching, setFetching] = useState<{ done: number; total: number } | null>(null);
@@ -175,6 +177,8 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** 사진 · PDF 발주서 — DG 프리즘이 표를 옮겨 적는 중 · 사람이 확인하는 중 (2026-11-27) */
+  const [visual, setVisual] = useState<VisualSource | null>(null);
 
   // 저장된 양식 프로파일과 포장 방식을 미리 받아 둔다 (권한이 없으면 조용히 비운다)
   useEffect(() => {
@@ -195,12 +199,25 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
     if (picked.length > 0) await loadFiles(picked);
   }
   async function loadFiles(list: File[]) {
+    // 사진 · PDF 는 DG 프리즘이 표를 읽어 엑셀로 바꾼 뒤 들어온다 — 한 번에 하나씩 (2026-11-27 회의)
+    const visuals = list.filter(f => isVisualOrder(previewKind(f.name, f.type)));
+    const sheets = list.filter(f => !visuals.includes(f));
+    if (visuals.length > 0) {
+      setVisual({ kind: 'local', file: visuals[0] });
+      if (visuals.length > 1) toast.info('사진 · PDF 는 한 번에 하나씩 읽습니다. 첫 파일부터 읽고, 나머지는 끝난 뒤 다시 올리세요.');
+    }
+    if (sheets.length === 0) return;
     // csv 는 xlsx 로 바꿔 넘긴다 — 아래 경로는 xlsx 바이트만 받는다 (한글 인코딩도 여기서 가려 읽는다)
-    await addWorkbooks(list.map(file => ({ name: file.name, read: () => fileToXlsxBuffer(file) })));
+    await addWorkbooks(sheets.map(file => ({ name: file.name, read: () => fileToXlsxBuffer(file) })));
+  }
+  /** DG 프리즘이 옮겨 적고 사람이 확인한 표 → 엑셀 발주서로 변환기에 넣는다 */
+  async function addVisualResult(name: string, buffer: ArrayBuffer) {
+    setVisual(null);
+    await addWorkbooks([{ name, read: async () => buffer }]);
   }
   // 파일을 상자에 끌어다 놓아도 고른 것과 똑같이 (2026-11-02 피드백) — 여러 개도 된다
   const { dragging, dropProps } = useFileDrop({
-    onFiles: (list) => void loadFiles(list), accept: '.xlsx,.xls,.csv', multiple: true,
+    onFiles: (list) => void loadFiles(list), accept: '.xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp', multiple: true,
   });
 
   /** 발주 건에 올라온 발주서를 저장소에서 받아 읽는다. 담당자가 열면 그게 "확인" 이다 */
@@ -210,6 +227,11 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'erp_opened', file_id: f.id }),
     }).catch(() => {});
+    // 사진 · PDF 발주서는 다운로드 없이 DG 프리즘이 저장소에서 바로 읽는다 (2026-11-27 회의)
+    if (isVisualOrder(previewKind(f.file_name, f.mime_type))) {
+      setVisual({ kind: 'po', poId: purchaseOrder.id, file: f });
+      return;
+    }
     setFetching({ done: 0, total: f.chunk_count });
     try {
       await addWorkbooks([{ name: f.file_name, read: async () => {
@@ -227,9 +249,13 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
   // 발주서가 하나뿐이면 고를 것 없이 바로 연다
   const openedRef = useRef(false);
   useEffect(() => {
-    if (openedRef.current || !purchaseOrder || purchaseOrder.files.length !== 1) return;
+    if (openedRef.current || !purchaseOrder) return;
+    // 발주 건 화면의 '바로 보기' 에서 파일을 골라 왔으면 그 파일을 연다
+    const target = purchaseOrder.files.find(f => f.id === initialFileId)
+      ?? (purchaseOrder.files.length === 1 ? purchaseOrder.files[0] : undefined);
+    if (!target) return;
     openedRef.current = true;
-    openPurchaseOrderFile(purchaseOrder.files[0]);
+    openPurchaseOrderFile(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [purchaseOrder]);
 
@@ -845,12 +871,12 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
                 {dragging ? '여기에 놓으세요'
                   : files.length > 1 ? `발주서 ${files.length}개를 업로드했습니다`
                     : files.length === 1 ? files[0].name
-                      : <>규격정리가 필요한 발주서 <span className="text-success">EXCEL</span> 업로드</>}
+                      : <>규격정리가 필요한 발주서 <span className="text-success">EXCEL · 사진 · PDF</span> 업로드</>}
               </span>
               <span className="break-keep text-sm text-muted-foreground">
-                {hasFile ? '파일을 더 끌어다 놓으면 발주서가 추가됩니다 · 여러 개를 한꺼번에 업로드할 수 있습니다' : '클릭하여 선택하거나 이 영역에 끌어다 놓으세요 · 여러 개 가능 · xlsx · xls · csv'}
+                {hasFile ? '파일을 더 끌어다 놓으면 발주서가 추가됩니다 · 여러 개를 한꺼번에 업로드할 수 있습니다' : '클릭하여 선택하거나 이 영역에 끌어다 놓으세요 · 여러 개 가능 · xlsx · xls · csv · 사진 · PDF(DG 프리즘이 표를 읽습니다)'}
               </span>
-              <input type="file" accept=".xlsx,.xls,.csv" multiple className="hidden" onChange={handleFile} />
+              <input type="file" accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" multiple className="hidden" onChange={handleFile} />
             </label>
 
             {/* 올린 파일 — 여럿이면 번호(①②)가 시트 이름 앞에 붙는다 */}
@@ -936,8 +962,14 @@ export default function ErpUploadBuilder({ purchaseOrder }: { purchaseOrder?: Pu
           onResult={showAiPlan} onLoadSheets={loadSheetsForAi} onEdit={() => changeSplit('manual')} />
       </div>
 
+      {/* 사진 · PDF 발주서 — DG 프리즘이 표를 옮겨 적고, 사람이 원본과 대조한 뒤 변환기로 넘긴다 (2026-11-27) */}
+      {visual && (
+        <VisualOrderReader key={visual.kind === 'po' ? visual.file.id : `${visual.file.name}:${visual.file.size}`}
+          source={visual} onConvert={(name, buf) => void addVisualResult(name, buf)} onClose={() => setVisual(null)} />
+      )}
+
       {/* 발주서를 놓기 전 — 다음 단계가 무엇인지 미리 보여 준다 */}
-      {!scan && <FlowPreview />}
+      {!scan && !visual && <FlowPreview />}
 
       {scan && build && reconciliation && (
         <>

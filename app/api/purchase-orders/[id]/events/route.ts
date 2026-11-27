@@ -5,7 +5,7 @@ import { logEvent } from '@/lib/purchase-order/server';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
- * 열람 기록 — 파일을 내려받거나 ERP 변환 화면에서 열 때 브라우저가 부른다.
+ * 열람 기록 — 파일을 내려받거나, 시스템 안에서 바로 보거나(viewed, 2026-11-27), ERP 변환 화면에서 열 때 브라우저가 부른다.
  *
  * **담당자 본인**이 처음 열면 그때가 "확인" 이다. 등록자는 이걸로 담당자가 받아 봤는지 안다.
  * 다른 사람이 열면 기록만 남고 확인으로 치지 않는다 — 대신 맡으려면 담당자를 자기로 바꾼다.
@@ -17,7 +17,7 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/purchas
 
   const { id } = await ctx.params;
   const { action, file_id } = await request.json();
-  if (action !== 'downloaded' && action !== 'erp_opened') {
+  if (action !== 'downloaded' && action !== 'viewed' && action !== 'erp_opened') {
     return NextResponse.json({ error: '알 수 없는 기록입니다.' }, { status: 400 });
   }
 

@@ -9,7 +9,7 @@ import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 /** 서버 전용 — service role 클라이언트를 받아 발주 건을 읽고 쓴다 */
 
 export type EventAction =
-  | 'submitted' | 'downloaded' | 'checked' | 'assigned' | 'erp_opened' | 'erp_saved'
+  | 'submitted' | 'downloaded' | 'viewed' | 'checked' | 'assigned' | 'erp_opened' | 'erp_saved'
   | 'linked' | 'unlinked' | 'cancelled' | 'edited' | 'purged';
 
 export async function logEvent(
