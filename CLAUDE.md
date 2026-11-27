@@ -334,8 +334,14 @@ EXCEL 놓기', 오른쪽 **DG 프리즘**(`components/erp/DgPrismPanel.tsx`, 프
   화면은 포장마다 묶은 근거를 접어 두고('묶은 근거 보기'), 확인 사항은 앞 2개만 펼친다.
 
 ### 사진 · PDF 발주서와 다운로드 없는 처리 (2026-11-27 회의 "엑셀 말고도 다양한 양식으로" · "업무지원부가 내려받았다가 다시 올리는 건 굳이")
-- **바로 보기**(`components/purchase-order/FilePreview.tsx`): 발주 건 화면 파일마다 '바로 보기' — 엑셀은 시트별 표(행 번호 · 열 글자), 사진은 그림,
-  PDF 는 브라우저 PDF 보기. 담당자가 이 창으로 처음 열면 다운로드와 같이 '확인'(이벤트 `viewed`). 창 아래 '이 파일로 ERP 엑셀 만들기' → `/erp-upload?po=&file=`.
+- **바로 보기가 기본**(`components/purchase-order/FilePreview.tsx`, 사용자 "바로 보기가 기본이야, 다운로드가 오히려 이상한 거야"): 발주 건 화면에 발주서 원본을
+  버튼 없이 펼친다(여러 파일은 칩, 25MB 넘으면 '화면에 열기'). 다운로드는 작은 버튼. 담당자가 처음 펼쳐 보면 '확인'(이벤트 `viewed`). '이 파일로 ERP 엑셀 만들기' → `/erp-upload?po=&file=`.
+  **엑셀은 원본과 같은 모양으로**(사용자 "원본이랑 똑같은 형태로 — 네 맘대로 다르게 하면 어떡해"): `components/excel/ExcelOriginalView.tsx` + `lib/excel/sheet-view.ts` —
+  exceljs 로 칸 너비 · 행 높이 · 병합 · 테두리 · 채우기 색(테마 · tint) · 글꼴 · 정렬 · 칸에 맞춰 줄이기 · 숨긴 행/열 · 칸 안 글자 크기 섞임 · 그림 위치를 옮긴다.
+  열 너비는 기본 글꼴의 숫자 한 자 너비로(맑은 고딕 11pt = 8px, 엑셀에서 직접 잰 값). 보이는 글자는 SheetJS 표시 형식 + 한국어 엑셀 전용 처리 —
+  기본 형식 번호 14(yyyy-mm-dd) · 31(yyyy년 mm월 dd일) 등은 파일 안 styles.xml 을 직접 읽어(`workbookMeta`, jszip), [$-F800] 시스템 긴 날짜 · aaa/aaaa 요일 ·
+  General" Page" 는 `koreanSpecialFormat`. EMF · WMF 그림(결재란)은 브라우저가 못 그려 알림만. 실물 5건(극동 · 제일 · 남원주 · 장안 · 동신)을 엑셀이 PDF 로 뽑은 것과 나란히 대조.
+  사진은 원본 그림(화면에 맞추기 / 원본 크기), PDF 는 브라우저 PDF 보기.
   형식 판정은 `lib/purchase-order/preview.ts`(HEIC 는 브라우저가 못 그려 다운로드만).
 - **DG 프리즘 판독**(`/api/erp/ai-read-order` · `components/erp/VisualOrderReader.tsx` · `lib/erp/visual-order.ts`): 사진 · PDF 의 규격 표를 AI 가 **옮겨 적기만** 한다
   (위치 · 제품명 · 두께 · 가로 · 세로 · 수량 · 비고, 소계 줄, 표 밖 지시문, 적힌 총계). 문서가 적은 소계 · 총계와 다르면 틀린 곳을 짚어 한 번 더 묻는다.
