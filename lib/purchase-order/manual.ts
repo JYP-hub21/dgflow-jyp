@@ -11,6 +11,28 @@ export const MANUAL_SHEET = '직접 연결';
 
 export const isManualPackage = (p: { sheet_name?: string | null }) => p.sheet_name === MANUAL_SHEET;
 
+/**
+ * 작업의뢰서 현장명으로 발주 건을 저절로 고를지 (2026-11-27 사용자 "어느 정도 네가 판단해서 할 수 있는 거면 그 정도는 해 줘야지").
+ * 확실할 때만 고른다 — 현장명이 0.8 이상 닮은 발주 건이 딱 하나이고, 그 밖에 0.5 이상 닮은 후보가 없을 때.
+ * 현장명이 너무 짧으면(4글자 미만, 입력 중) 고르지 않는다. 거래처만 같은 것은 고르지 않는다(한 거래처가 현장을 여럿 맡는다).
+ */
+export function autoPickPo(
+  options: { id: string; site_name: string | null; customer_name: string | null }[],
+  siteHint: string | null | undefined,
+  customerHint?: string | null,
+): string | null {
+  if (normalize(siteHint ?? '').length < 4) return null;
+  const scored = options.map(o => ({
+    id: o.id,
+    site: siteScore(siteHint, o.site_name),
+    any: Math.max(siteScore(siteHint, o.site_name), 0.6 * siteScore(customerHint, o.customer_name)),
+  }));
+  const strong = scored.filter(s => s.site >= 0.8);
+  if (strong.length !== 1) return null;
+  if (scored.filter(s => s.any >= 0.5).length > 1) return null;
+  return strong[0].id;
+}
+
 /** 현장명 비교용 — 띄어쓰기 · 괄호 · 흔한 꼬리말을 뗀다 */
 function normalize(s: string): string {
   return s.toLowerCase()

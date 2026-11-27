@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import NativeSelect from '@/components/ui/native-select';
-import { siteScore } from '@/lib/purchase-order/manual';
+import { autoPickPo, siteScore } from '@/lib/purchase-order/manual';
 
 interface PoOption {
   id: string; intake_number: string; site_name: string | null; customer_name: string | null;
@@ -13,7 +13,9 @@ interface PoOption {
 /**
  * "어느 발주서에서 나온 건가요? (선택)" — 작업의뢰서를 등록하면서 발주서를 고른다 (2026-11-02).
  * 고르면 저장할 때 그 발주서에 붙는다: 발주서에 진행률이 보이고, 생산 화면에 발주서 올린 사람이 뜬다.
- * 현장명 · 거래처가 닮은 발주서를 위로 올리고, 닮은 게 있으면 한 번에 고르게 권한다(저절로 고르지는 않는다).
+ * 현장명 · 거래처가 닮은 발주서를 위로 올린다.
+ * 현장명이 같은 발주서가 딱 하나뿐이면 저절로 골라 둔다(2026-11-27, `autoPickPo`) — 사람이 한 번이라도 직접 고르면
+ * 그 뒤로는 손대지 않는다. 애매하면 고르지 않고 '선택' 버튼으로 권하기만 한다.
  */
 export default function PoPicker({ value, onChange, siteHint, customerHint }: {
   value: string;
@@ -32,9 +34,22 @@ export default function PoPicker({ value, onChange, siteHint, customerHint }: {
     .sort((a, b) => b.score - a.score || b.o.created_at.localeCompare(a.o.created_at)), [options, siteHint, customerHint]);
   const best = ranked[0] && ranked[0].score >= 0.5 ? ranked[0].o : null;
 
+  // 저절로 고르기 — 사람이 직접 고르기 전까지만. 현장명을 고쳐 더는 확실하지 않으면 저절로 고른 것을 거둔다.
+  const touched = useRef(false);
+  const [autoId, setAutoId] = useState<string | null>(null);
+  const confident = useMemo(() => (options ? autoPickPo(options, siteHint, customerHint) : null), [options, siteHint, customerHint]);
+  useEffect(() => {
+    if (touched.current) return;
+    if (confident && value !== confident) { onChange(confident); setAutoId(confident); }
+    else if (!confident && autoId && value === autoId) { onChange(''); setAutoId(null); }
+  }, [confident, value, autoId, onChange]);
+  const autoPicked = !!value && value === autoId;
+  const picked = ranked.find(r => r.o.id === value)?.o;
+
   return (
     <div className="space-y-1.5">
-      <NativeSelect className="w-full sm:max-w-xl" value={value} onChange={e => onChange(e.target.value)} aria-label="발주서">
+      <NativeSelect className="w-full sm:max-w-xl" value={value}
+        onChange={e => { touched.current = true; onChange(e.target.value); }} aria-label="발주서">
         <option value="">{options ? '선택 안 함 (발주서 없이 등록)' : '발주서 불러오는 중…'}</option>
         {ranked.map(({ o, score }) => (
           <option key={o.id} value={o.id}>
@@ -42,8 +57,13 @@ export default function PoPicker({ value, onChange, siteHint, customerHint }: {
           </option>
         ))}
       </NativeSelect>
+      {autoPicked && picked && (
+        <p className="inline-flex items-center gap-1 rounded-md bg-brand-50 px-2 py-1 text-sm font-medium text-brand-800">
+          <Sparkles className="h-3.5 w-3.5" />현장명이 같은 발주서 {picked.intake_number}를 자동으로 선택했습니다. 다른 발주서이면 바꾸십시오.
+        </p>
+      )}
       {!value && best && (
-        <button type="button" onClick={() => onChange(best.id)}
+        <button type="button" onClick={() => { touched.current = true; onChange(best.id); }}
           className="inline-flex items-center gap-1 rounded-md bg-brand-50 px-2 py-1 text-sm font-medium text-brand-800 hover:bg-brand-100">
           <Sparkles className="h-3.5 w-3.5" />현장명이 유사한 발주서: {best.intake_number} · {best.site_name || best.customer_name} — 선택
         </button>

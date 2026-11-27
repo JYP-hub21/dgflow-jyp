@@ -499,9 +499,27 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
   async function suggestLink(workOrderId: string, number: string) {
     const res = await fetch(`/api/purchase-orders/suggest?work_order_id=${workOrderId}`).catch(() => null);
     if (!res?.ok) return;
-    const best = ((await res.json()).data ?? [])[0] as
-      { package_id: string; package_label: string; intake_number: string; site_name: string | null; ok: boolean; summary: string } | undefined;
+    type Cand = { package_id: string; package_label: string; intake_number: string; site_name: string | null; ok: boolean; summary: string };
+    const cands = ((await res.json()).data ?? []) as Cand[];
+    const best = cands[0];
     if (!best) return;
+    // 우리 ERP 엑셀과 규격 · 수량이 완전히 같은 포장이 딱 하나면 묻지 않고 잇는다 (2026-11-27 사용자 "판단할 수 있는 건 네가 해 줘야지").
+    // 둘 이상이거나 비슷하기만 하면 지금처럼 권하기만 한다. 잘못 붙었으면 발주서 화면에서 해제한다.
+    const exact = cands.filter(c => c.ok);
+    if (exact.length === 1) {
+      const only = exact[0];
+      const r = await fetch('/api/purchase-orders/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ package_id: only.package_id, work_order_id: workOrderId }),
+      }).catch(() => null);
+      const j = await r?.json().catch(() => ({}));
+      if (r?.ok) {
+        toast.success(`${number} 를 규격 · 수량이 같은 발주 ${only.intake_number}${only.site_name ? ` (${only.site_name})` : ''} · ${only.package_label} 에 자동으로 연결했습니다. 다른 발주서이면 발주서 화면에서 해제하십시오.`, { duration: 15000 });
+        return;
+      }
+      toast.error(j?.error ?? '발주서에 자동으로 연결하지 못했습니다.');
+    }
     toast.info(`${number} 는 발주 ${best.intake_number}${best.site_name ? ` (${best.site_name})` : ''} · ${best.package_label} 에서 발행된 것으로 보입니다 — ${best.summary}`, {
       duration: 30000,
       action: {
@@ -642,7 +660,7 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
         // 발주서 화면에서 왔으면 그리로 돌아간다
         if (target && target.po.id === poId) { router.push(`/purchase-orders/${poId}`); return; }
       } else {
-        // 안 골랐으면 규격이 맞는 포장을 찾아 권한다 — 누르면 붙는다 (저절로 붙이지는 않는다)
+        // 안 골랐으면 규격이 맞는 포장을 찾는다 — 완전히 같은 것이 딱 하나면 저절로 잇고, 아니면 권하기만 한다
         suggestLink(workOrderId, head.work_order_number);
       }
       // 갈 수 있는 화면으로 — 생산 입력 > 작업의뢰서 보기 > 이 화면에 남아 다음 의뢰서 올리기.
