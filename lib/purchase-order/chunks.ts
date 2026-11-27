@@ -14,6 +14,8 @@ export const PO_BUCKET = 'purchase-orders';
 export const CHUNK_BYTES = 45 * 1024 * 1024;
 
 const part = (prefix: string, i: number) => `${prefix}/${String(i).padStart(4, '0')}`;
+/** 조각 경로 — 서버가 저장소에서 직접 읽을 때 (DG 프리즘이 PDF 발주서를 읽을 때) */
+export const chunkPath = part;
 
 export function chunkCountOf(size: number): number {
   return Math.max(1, Math.ceil(size / CHUNK_BYTES));

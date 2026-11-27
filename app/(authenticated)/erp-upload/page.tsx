@@ -5,11 +5,12 @@ import { hasPermission } from '@/lib/auth/role-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 
 /**
- * ?po={발주 건 id} 로 열면 그 건의 발주서를 바로 읽고, 결과를 그 건에 저장한다.
+ * ?po={발주 건 id} 로 열면 그 건의 발주서를 바로 읽고, 결과를 그 건에 저장한다. &file={파일 id} 면 그 파일을 연다(발주 건의 '바로 보기' 에서).
+ * 사진 · PDF 발주서는 DG 프리즘이 표를 읽어 엑셀로 바꾼 뒤 이어진다(2026-11-27).
  * 그냥 열면 예전처럼 파일을 골라 다운로드만 한다.
  */
-export default async function ErpUploadPage({ searchParams }: { searchParams: Promise<{ po?: string }> }) {
-  const { po } = await searchParams;
+export default async function ErpUploadPage({ searchParams }: { searchParams: Promise<{ po?: string; file?: string }> }) {
+  const { po, file } = await searchParams;
   const user = (await getCurrentUser())!;
 
   let purchaseOrder: PurchaseOrderSource | undefined;
@@ -41,7 +42,7 @@ export default async function ErpUploadPage({ searchParams }: { searchParams: Pr
         description="발주서를 업로드하면 포장 단위마다 시트 한 장씩, ERP에 입력할 위치 · 가로 · 세로 · 수량 양식으로 생성합니다. 자동으로 확정할 수 없는 값은 비워 두고 별도로 표시합니다."
       />
 
-      <ErpUploadBuilder purchaseOrder={purchaseOrder} />
+      <ErpUploadBuilder purchaseOrder={purchaseOrder} initialFileId={file} />
     </div>
   );
 }

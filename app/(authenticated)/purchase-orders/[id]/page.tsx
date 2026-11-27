@@ -10,6 +10,7 @@ import { buttonVariants } from '@/components/ui/button';
 import PageHeader from '@/components/layout/PageHeader';
 import { StageBadge, StageSteps } from '@/components/purchase-order/StageBadge';
 import { FileDownload, PackageRow, PoActions } from '@/components/purchase-order/PoControls';
+import OrderFilesViewer from '@/components/purchase-order/FilePreview';
 import PickExistingWorkOrder from '@/components/purchase-order/DirectLink';
 import { isManualPackage } from '@/lib/purchase-order/manual';
 import { kstDateTime } from '@/lib/kst-date';
@@ -20,6 +21,7 @@ const when = kstDateTime;
 const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   submitted: () => '발주서를 등록했습니다',
   downloaded: d => `파일을 다운로드했습니다${d.file_name ? ` — ${d.file_name}` : ''}`,
+  viewed: d => `파일을 시스템에서 열어 봤습니다${d.file_name ? ` — ${d.file_name}` : ''}`,
   checked: () => '담당자가 확인했습니다',
   assigned: d => `담당자를 ${d.to_name ?? ''} 님으로 변경했습니다`,
   erp_opened: () => 'ERP 변환 화면에서 열었습니다',
@@ -93,6 +95,14 @@ export default async function PurchaseOrderDetailPage({ params }: { params: Prom
         </Card>
       )}
 
+      {/* 발주서 원본 — 화면에 바로 펼친다 (2026-11-27 사용자 "바로 보기가 기본, 컴퓨터에 다운로드하는 게 오히려 이상하다") */}
+      <Card>
+        <CardHeader><CardTitle className="text-base">발주서</CardTitle></CardHeader>
+        <CardContent>
+          <OrderFilesViewer poId={po.id} files={orderFiles} canConvert={!cancelled && canErp} />
+        </CardContent>
+      </Card>
+
       {/* 다음에 할 일 — 변환기는 선택 (2026-11-02 "써도 그만 안 써도 그만, 수기로 정리하는 경우가 더 많을 수 있다") */}
       {!cancelled && (po.derived === 'submitted' || po.derived === 'checked') && (processor || canLink) && (
         <NextStep
@@ -112,19 +122,20 @@ export default async function PurchaseOrderDetailPage({ params }: { params: Prom
         />
       )}
 
-      {/* 파일 */}
-      <Card>
-        <CardHeader><CardTitle className="text-base">파일</CardTitle></CardHeader>
-        <CardContent className="space-y-4">
-          <FileList title="발주서 원본" poId={po.id} files={orderFiles} />
-          {madeFiles.length > 0 && <FileList title="생성 파일 (ERP 업로드 · 규격정리)" poId={po.id} files={madeFiles} />}
-          {canErp && !cancelled && po.derived !== 'submitted' && po.derived !== 'checked' && po.packages_linked < po.packages_total && (
-            <Link href={`/erp-upload?po=${po.id}`} className="inline-block text-sm font-medium text-brand-800 hover:underline">
-              ERP 엑셀 재생성 · 다른 차수 추가 →
-            </Link>
-          )}
-        </CardContent>
-      </Card>
+      {/* 생성 파일 — 바이투 ERP 에 올릴 엑셀이라 이것은 다운로드가 맞다 */}
+      {(madeFiles.length > 0 || (canErp && !cancelled && po.derived !== 'submitted' && po.derived !== 'checked' && po.packages_linked < po.packages_total)) && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">생성 파일 (ERP 업로드 · 규격정리)</CardTitle></CardHeader>
+          <CardContent className="space-y-4">
+            {madeFiles.length > 0 && <FileList title="바이투 ERP 에 올릴 파일" poId={po.id} files={madeFiles} />}
+            {canErp && !cancelled && po.derived !== 'submitted' && po.derived !== 'checked' && po.packages_linked < po.packages_total && (
+              <Link href={`/erp-upload?po=${po.id}`} className="inline-block text-sm font-medium text-brand-800 hover:underline">
+                ERP 엑셀 재생성 · 다른 차수 추가 →
+              </Link>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* 이 발주서의 작업의뢰서 — 우리 변환기를 썼든(포장별) 안 썼든 한 곳에 (2026-11-02) */}
       {(po.packages.length > 0 || (canLink && !cancelled)) && (
