@@ -543,7 +543,8 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
     const res = await fetch(`/api/work-orders/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: filledItems }),
+      // 수정 화면(editId)이 아니라 등록 화면에서 문서를 올려 넘어온 경우 — MES 의뢰서면 문서 내용으로 채운다 (점검 P4)
+      body: JSON.stringify({ items: filledItems, from_document: !editId }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) { toast.error(json.error ?? '수정 내용을 확인하지 못했습니다.'); return; }
@@ -559,6 +560,7 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           apply: true,
+          from_document: !editId,
           head: { ...head, request_date: head.request_date || null, delivery_date: head.delivery_date || null },
           items: filledItems,
         }),

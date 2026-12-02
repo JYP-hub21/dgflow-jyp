@@ -42,7 +42,8 @@ export default function StorageUsage() {
   async function openDialog() {
     const fresh = await load();
     if (!fresh || fresh.orders.length === 0) { toast.info('정리할 수 있는 완료된 발주서가 없습니다.'); return; }
-    setPicked(new Set(fresh.orders.map(o => o.id)));
+    // 처음에는 아무것도 고르지 않는다 — 전부 미리 골라 두면 확인 없이 한꺼번에 지우기 쉽다 (2026-11-16 점검 P20)
+    setPicked(new Set());
     setOpen(true);
   }
 

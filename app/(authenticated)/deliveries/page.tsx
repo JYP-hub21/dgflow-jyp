@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supabase/server';
-import { fetchAllIn } from '@/lib/supabase/fetch-all';
+import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 import { workOrderLabels, type WorkOrderLabelSource } from '@/lib/work-order/labels';
 import { SITE_SELECT, toWorkOrderSite } from '@/lib/work-order/site';
 import { loadDeliveries, loadDeliveriesBetween } from '@/lib/production/delivery-store';
@@ -45,17 +45,20 @@ export default async function DeliveriesPage({ searchParams }: {
   const service = createServiceRoleClient();
 
   // 납품할 것 — 진행 중인 의뢰서 전부(오창 · 외주). 끝난 건(전량 납품)은 status 가 completed 라 빠진다
-  let openQuery = supabase
-    .from('dgflow_work_orders')
-    .select(`
-      id, work_order_number, status, delivery_date, created_at, customer_label, site_label, ${SITE_SELECT},
-      order:dgflow_orders(customer:dgflow_customers(short_name), site:dgflow_sites(site_name)),
-      items:dgflow_work_order_items(id, quantity, produced_quantity)
-    `)
-    .in('status', ['pending', 'in_progress']);
   const search = searchCondition(q);
-  if (search) openQuery = openQuery.or(search);
-  const { data: openOrders } = await openQuery;
+  // 진행 중 의뢰서가 1,000건을 넘으면 납품할 것이 말없이 잘렸다 — 끝까지 나눠 읽는다 (2026-11-16 점검 P16)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openOrders: any[] = await fetchAll<any>((a, b) => {
+    const base = supabase
+      .from('dgflow_work_orders')
+      .select(`
+        id, work_order_number, status, delivery_date, created_at, customer_label, site_label, ${SITE_SELECT},
+        order:dgflow_orders(customer:dgflow_customers(short_name), site:dgflow_sites(site_name)),
+        items:dgflow_work_order_items(id, quantity, produced_quantity)
+      `)
+      .in('status', ['pending', 'in_progress']);
+    return (search ? base.or(search) : base).order('id').range(a, b);
+  }).catch((e: unknown) => { console.error('[deliveries] 진행 중 의뢰서', e); return []; });
   const openIds = (openOrders || []).map(wo => wo.id as string);
 
   // 이번 달(고른 달) 기록 · 진행 중 의뢰서의 기록

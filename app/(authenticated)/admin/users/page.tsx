@@ -11,7 +11,7 @@ import PageHeader from '@/components/layout/PageHeader';
 import { chipClass } from '@/components/ui/chip';
 import { Plus, Pencil, Save, X, UserCheck, UserX, KeyRound } from 'lucide-react';
 import { USER_ROLES, type UserRole, type UserStatus } from '@/types/user';
-import { DEPARTMENTS, DEPT_BY_KEY, type DeptKey } from '@/lib/departments';
+import { DEPARTMENTS, DEPT_BY_KEY, deptOf, type DeptKey } from '@/lib/departments';
 import {
   PERMISSION_GROUPS, PERMISSION_LABELS, DEPT_PERMISSIONS, MENU_ITEMS,
   WORK_PERMISSIONS, deptBlocksOf, canView as hasPermission, normalizePermissions, type PermissionSubject,
@@ -195,7 +195,8 @@ export default function UsersPage() {
                 <TextField label="전화번호" placeholder="010-1234-5678" value={creating.phone}
                   onChange={v => setCreating({ ...creating, phone: v })} />
                 <TextField label="부서" placeholder="예: 업무지원부" list="department-options" value={creating.department}
-                  onChange={v => setCreating({ ...creating, department: v })} />
+                  onChange={v => setCreating({ ...creating, department: v })}
+                  hint={<DeptHint department={creating.department} master={creating.role === 'master'} />} />
                 <TextField label="직책" placeholder="대리" value={creating.position}
                   onChange={v => setCreating({ ...creating, position: v })} />
               </div>
@@ -233,7 +234,8 @@ export default function UsersPage() {
                     onChange={e => setEditing({ ...editing, birth_date: e.target.value })} />
                 </div>
                 <TextField label="부서" list="department-options" value={editing.department ?? ''}
-                  onChange={v => setEditing({ ...editing, department: v })} />
+                  onChange={v => setEditing({ ...editing, department: v })}
+                  hint={<DeptHint department={editing.department} master={editing.role === 'master'} />} />
                 <TextField label="직책" value={editing.position ?? ''} onChange={v => setEditing({ ...editing, position: v })} />
                 <div>
                   <Label className="mb-1.5 text-[13px] font-semibold"><KeyRound className="mr-1 inline h-3.5 w-3.5" />비밀번호 초기화</Label>
@@ -330,16 +332,37 @@ export default function UsersPage() {
   );
 }
 
-function TextField({ label, value, onChange, placeholder, list }: {
+function TextField({ label, value, onChange, placeholder, list, hint }: {
   label: string; value: string; onChange: (v: string) => void; placeholder?: string;
   /** 추천 목록(datalist) id */
   list?: string;
+  /** 칸 아래 안내 */
+  hint?: React.ReactNode;
 }) {
   return (
     <div>
       <Label className="mb-1.5 text-[13px] font-semibold">{label}</Label>
       <Input placeholder={placeholder} list={list} value={value} onChange={e => onChange(e.target.value)} />
+      {hint}
     </div>
+  );
+}
+
+/**
+ * 부서 칸 아래 안내 — 업무 입력은 부서 이름이 세 부서 중 하나로 읽혀야 열린다(lib/auth/role-guard.ts PERMISSION_DEPT).
+ * 자유 입력이라 "제조팀" 이나 빈칸이면 권한을 켜도 입력이 전부 막혔는데 화면에서는 알 수 없었다 (2026-11-16 점검 P12).
+ */
+function DeptHint({ department, master }: { department: string | null | undefined; master: boolean }) {
+  if (master) return null;
+  const key = deptOf(department);
+  if (key) {
+    const work = key === 'construction' ? '발주서 등록' : key === 'support' ? '수신 발주서 처리 · 작업의뢰서 등록' : '수신 확인 · 생산 · 납품 입력';
+    return <p className="mt-1 break-keep text-xs text-muted-foreground">{DEPT_BY_KEY[key].name} 업무({work})를 할 수 있습니다.</p>;
+  }
+  return (
+    <p className="mt-1 break-keep text-xs font-medium text-amber-900">
+      이 부서 이름으로는 조회만 되고 업무 입력은 열리지 않습니다. 업무를 하는 계정이면 공사관리부 · 업무지원부 · 생산관리부(생산부) 중 하나로 적으세요.
+    </p>
   );
 }
 

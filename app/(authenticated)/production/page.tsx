@@ -19,7 +19,7 @@ import { loadReceipts } from '@/lib/work-order/receipts';
 import { loadDeliveries } from '@/lib/production/delivery-store';
 import { deliveredByWorkOrder } from '@/lib/production/delivery';
 import { Factory, ScanLine, ClipboardList, Phone, FileUp } from 'lucide-react';
-import { fetchAllIn } from '@/lib/supabase/fetch-all';
+import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasPermission } from '@/lib/auth/role-guard';
 import { MES_COMMIT_ENABLED } from '@/lib/production/mes';
@@ -43,7 +43,9 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
   const canImportMes = !!me && (MES_COMMIT_ENABLED ? hasPermission(me, 'production:input') : me.role === 'master');
 
   // 남은 품목 — 진행 중 의뢰서의 품목 중 잔여가 있는 것. 열끼리 비교는 쿼리로 못 해 여기서 거른다
-  const { data: openOrders } = await supabase
+  // 진행 중 의뢰서가 1,000건을 넘으면 남은 품목이 말없이 잘렸다 — 끝까지 나눠 읽는다 (2026-11-16 점검 P16)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openOrders: any[] = await fetchAll<any>((a, b) => supabase
     .from('dgflow_work_orders')
     .select(`
       id, work_order_number, delivery_date, created_at, customer_label, site_label,
@@ -52,7 +54,8 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
     `)
     .in('status', ['pending', 'in_progress'])
     // 오창공장의 할 일만 — 외주로 준 의뢰서는 '외주' 에서 따로 본다 (2026-11-02)
-    .eq('production_site', 'ochang');
+    .eq('production_site', 'ochang')
+    .order('id').range(a, b)).catch((e: unknown) => { console.error('[production] 진행 중 의뢰서', e); return []; });
 
   // 의뢰서마다 마지막으로 생산한 날 · 현장 담당자 (2026-10-30 피드백 — 오래 밀린 미작업 · 누구 건인지)
   const openIds = (openOrders || []).map(wo => wo.id as string);
