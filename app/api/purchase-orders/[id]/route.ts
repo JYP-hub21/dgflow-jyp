@@ -104,6 +104,22 @@ export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/purcha
     }
   }
 
+  // '작업의뢰서 등록 끝' / 다시 열기 (lib/purchase-order/stage.ts) — 발주서를 처리하는 사람(지목된 담당자 · 관리자)이 누른다.
+  // 표를 늘리지 않고 이력에 남긴다 — 가장 늦은 이력이 지금 상태다
+  if (typeof body.work_orders_closed === 'boolean') {
+    if (!processor || (user.role !== 'master' && po.assignee_id && po.assignee_id !== user.id)) {
+      return bad('지목된 담당자만 작업의뢰서 등록을 마감할 수 있습니다.', 403);
+    }
+    if (po.stage === 'cancelled') return bad('취소된 건입니다.');
+    if (body.work_orders_closed) {
+      const { count } = await supabase.from('dgflow_purchase_order_packages')
+        .select('id', { count: 'exact', head: false }).eq('purchase_order_id', id).not('work_order_id', 'is', null);
+      if (!count) return bad('연결된 작업의뢰서가 없습니다. 작업의뢰서를 먼저 등록하세요.');
+    }
+    await logEvent(supabase, id, user.id, body.work_orders_closed ? 'wo_closed' : 'wo_reopened');
+    update.updated_at = now;
+  }
+
   const edits: Record<string, unknown> = {};
   for (const k of ['customer_name', 'site_name', 'memo'] as const) {
     if (typeof body[k] === 'string') edits[k] = body[k].trim() || null;

@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { hasPermission, type PermissionSubject } from '@/lib/auth/role-guard';
 import { deptOf } from '@/lib/departments';
-import { deriveStage, stalledDays, type PoStage, type StoredStage } from './stage';
+import { awaitingMore, deriveStage, stalledDays, type PoStage, type StoredStage } from './stage';
 import { compareSizes, type CheckResult } from './match';
 import { isManualPackage } from './manual';
 import { SITE_SELECT, toWorkOrderSite, type WorkOrderSite } from '@/lib/work-order/site';
@@ -11,7 +11,7 @@ import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 
 export type EventAction =
   | 'submitted' | 'downloaded' | 'viewed' | 'checked' | 'assigned' | 'erp_opened' | 'erp_saved'
-  | 'linked' | 'unlinked' | 'cancelled' | 'edited' | 'purged' | 'package_removed';
+  | 'linked' | 'unlinked' | 'cancelled' | 'edited' | 'purged' | 'package_removed' | 'wo_closed' | 'wo_reopened';
 
 export async function logEvent(
   supabase: SupabaseClient, poId: string, userId: string | null, action: EventAction, detail: Record<string, unknown> = {},
@@ -153,7 +153,14 @@ export interface PoSummary extends PoRow {
   work_order_ids: string[];
   /** 마지막으로 작업의뢰서를 이은 시각 — 이미 다 만든 의뢰서를 이어서 '완료' 가 된 때를 알려고 */
   last_linked_at: string | null;
+  /** '작업의뢰서 등록 끝' 을 누른 상태 (lib/purchase-order/stage.ts) */
+  wo_closed: boolean;
+  /** 붙은 의뢰서는 다 만들었지만 의뢰서가 더 올 수 있어 완료로 보지 않는 상태 — 화면이 "추가 작업의뢰서 대기" 로 알린다 */
+  awaiting_more: boolean;
 }
+
+/** '작업의뢰서 등록 끝' 이력 — 가장 늦은 것이 wo_closed 면 닫힌 상태. 표를 늘리지 않으려고 이력(events)에 남긴다 */
+const CLOSE_ACTIONS = ['wo_closed', 'wo_reopened'];
 
 /** 작업의뢰서별 생산 공장 (오창 · 외주 업체와 담당자) */
 async function workOrderSites(supabase: SupabaseClient, ids: string[]) {
@@ -218,11 +225,11 @@ export async function listPurchaseOrders(supabase: SupabaseClient, opts: { limit
       .range(a, Math.min(b, limit - 1)))).slice(0, limit);
   if (rows.length === 0) return [];
 
-  const pkgs = await fetchAllIn<{ purchase_order_id: string; work_order_id: string | null; linked_at: string | null }>(
+  const pkgs = await fetchAllIn<{ purchase_order_id: string; work_order_id: string | null; linked_at: string | null; sheet_name: string | null }>(
     rows.map(r => r.id),
     (chunk, a, b) => supabase
       .from('dgflow_purchase_order_packages')
-      .select('purchase_order_id, work_order_id, linked_at')
+      .select('purchase_order_id, work_order_id, linked_at, sheet_name')
       .in('purchase_order_id', chunk)
       .order('id')
       .range(a, b),
@@ -235,14 +242,30 @@ export async function listPurchaseOrders(supabase: SupabaseClient, opts: { limit
   const linkedIds = [...new Set(pkgs.map(p => p.work_order_id).filter((v): v is string => !!v))];
   const [progress, sites] = await Promise.all([workOrderProgress(supabase, linkedIds), workOrderSites(supabase, linkedIds)]);
   const names = await userNames(supabase, rows.flatMap(r => [r.created_by, r.assignee_id]));
+  // '작업의뢰서 등록 끝' 을 누른 건 — 포장이 있는 건의 이력만 읽는다(시각순, 가장 늦은 것이 이긴다)
+  const closeEvents = await fetchAllIn<{ purchase_order_id: string; action: string }>(
+    [...byPo.keys()],
+    (chunk, a, b) => supabase
+      .from('dgflow_purchase_order_events')
+      .select('purchase_order_id, action')
+      .in('purchase_order_id', chunk).in('action', CLOSE_ACTIONS)
+      .order('created_at').order('id')
+      .range(a, b),
+  );
+  const closedPo = new Map<string, boolean>();
+  for (const e of closeEvents) closedPo.set(e.purchase_order_id, e.action === 'wo_closed');
+  const now = new Date();
 
   return rows.map(r => {
     const own = byPo.get(r.id) ?? [];
     const mine = own.map(p => ({
       work_order_id: p.work_order_id,
       ...(p.work_order_id ? progress.get(p.work_order_id) : {}),
+      manual: isManualPackage(p),
+      linked_at: p.linked_at,
     }));
-    const derived = deriveStage(r.stage, mine);
+    const closeInfo = { closed: closedPo.get(r.id) === true, now };
+    const derived = deriveStage(r.stage, mine, closeInfo);
     const workOrderIds = mine.map(p => p.work_order_id).filter((v): v is string => !!v);
     return {
       ...r,
@@ -257,6 +280,8 @@ export async function listPurchaseOrders(supabase: SupabaseClient, opts: { limit
       sites: uniqueSites(mine.map(p => (p.work_order_id ? sites.get(p.work_order_id) : undefined))),
       work_order_ids: workOrderIds,
       last_linked_at: latest(own.map(p => p.linked_at)),
+      wo_closed: closeInfo.closed,
+      awaiting_more: r.stage !== 'cancelled' && awaitingMore(mine, closeInfo),
     };
   });
 }
@@ -344,9 +369,14 @@ export async function loadPurchaseOrder(supabase: SupabaseClient, id: string): P
         }
       : null,
   }));
-  const derived = deriveStage(row.stage, packages.map(p => ({
+  const progressOf = packages.map(p => ({
     work_order_id: p.work_order_id, total: p.work_order?.total, produced: p.work_order?.produced,
-  })));
+    manual: isManualPackage(p), linked_at: p.linked_at,
+  }));
+  // 이력은 최신순으로 읽었다 — 처음 만나는 '등록 끝 / 다시 열기' 가 지금 상태다
+  const lastClose = (events ?? []).find(e => CLOSE_ACTIONS.includes(e.action as string));
+  const closeInfo = { closed: lastClose?.action === 'wo_closed', now: new Date() };
+  const derived = deriveStage(row.stage, progressOf, closeInfo);
 
   return {
     ...row,
@@ -362,6 +392,8 @@ export async function loadPurchaseOrder(supabase: SupabaseClient, id: string): P
     sites: uniqueSites(packages.map(p => p.work_order?.site)),
     work_order_ids: woIds,
     last_linked_at: latest(packages.map(p => p.linked_at)),
+    wo_closed: closeInfo.closed,
+    awaiting_more: row.stage !== 'cancelled' && awaitingMore(progressOf, closeInfo),
     files: (files ?? []) as PoFile[],
     packages,
     events: (events ?? []).map(e => ({ ...e, user_name: e.user_id ? names.get(e.user_id) ?? '-' : '시스템' })) as PoEvent[],
