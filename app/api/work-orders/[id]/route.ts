@@ -9,6 +9,7 @@ import { DELIVERY_TABLE } from '@/lib/production/delivery';
 import { loadDeliveredByItem } from '@/lib/production/delivery-store';
 import { isMesWorkOrder, setMesItemQuantity } from '@/lib/production/mes-quantity';
 import { isMissingTable } from '@/lib/production/bokcheung-store';
+import { kstToday } from '@/lib/kst-date';
 import { refreshPackageChecks } from '@/lib/purchase-order/server';
 
 /**
@@ -52,6 +53,8 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ id: str
     head?: { customer_label?: string | null; site_label?: string | null; request_date?: string | null; delivery_date?: string | null };
     items?: RevisionInput[];
     apply?: boolean;
+    /** 등록 화면에서 실제 작업의뢰서(문서)를 올려 넘어온 수정 — MES 의뢰서면 문서 내용으로 채운다 (점검 P4) */
+    from_document?: boolean;
   } | null;
   const invalid = invalidItems(body?.items);
   if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
@@ -71,12 +74,19 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ id: str
   }
   delivered = deliveredRead.m;
 
-  // MES 로 만든 의뢰서는 의뢰 수량을 고치면 생산 기록이 따라간다 (lib/production/mes-quantity.ts)
-  const plan = planRevision((existing ?? []).map(e => ({ ...e, delivered_quantity: delivered.get(e.id) ?? 0 })), body!.items!, { followProduction: mesMade });
+  // MES 로 만든 의뢰서는 의뢰 수량을 고치면 생산 기록이 따라간다 (lib/production/mes-quantity.ts).
+  // 다만 등록 화면에서 **실제 작업의뢰서 문서**를 올린 경우는 다르다 — 예전에는 MES 가 만드는 도중에 잡은 의뢰서(100조 중 20조만 찍힘)에
+  // 종이를 올리면 생산 기록이 100조로 부풀고 '완료' 로 남았다 (2026-11-16 점검 P4). 이제 '지난 작업의뢰서 가져오기' 와 같은 규칙:
+  // 생산 기록은 그대로 두고 의뢰 내용만 문서 것으로 채워, 안 만든 80조가 남은 품목으로 보인다. 그 뒤로는 보통 의뢰서다.
+  const fillFromDocument = mesMade && body?.from_document === true;
+  const followProduction = mesMade && !fillFromDocument;
+  const plan = planRevision((existing ?? []).map(e => ({ ...e, delivered_quantity: delivered.get(e.id) ?? 0 })), body!.items!, { followProduction });
   if (!body?.apply) return NextResponse.json({ plan });
 
   const head = body.head ?? {};
   const { error: headError } = await supabase.from('dgflow_work_orders').update({
+    // MES 표시를 떼어 보통 의뢰서로 — 상태를 수량에서 다시 계산하게 된다 (lib/work-order/stage.ts)
+    ...(fillFromDocument ? { notes: `작업의뢰서 등록 ${kstToday()} · 생산 기록은 MES 생산실적` } : {}),
     ...(head.customer_label !== undefined ? { customer_label: head.customer_label?.trim() || null } : {}),
     ...(head.site_label !== undefined ? { site_label: head.site_label?.trim() || null } : {}),
     ...(head.request_date ? { request_date: head.request_date } : {}),
@@ -90,7 +100,7 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ id: str
     const { error } = await supabase.from('dgflow_work_order_items').update(u.fields).eq('id', u.id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     // MES 의뢰서 — 고친 수량만큼 생산 기록도 맞춘다 (문서에서 빠져 남긴 줄은 생산 기록을 그대로 지킨다)
-    if (mesMade && u.fields.quantity !== undefined && !removedIds.has(u.id)) {
+    if (followProduction && u.fields.quantity !== undefined && !removedIds.has(u.id)) {
       try { await setMesItemQuantity(supabase, u.id, u.fields.quantity); }
       catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : '생산 기록을 맞추지 못했습니다.' }, { status: 500 }); }
     }

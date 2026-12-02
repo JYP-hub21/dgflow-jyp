@@ -1,4 +1,5 @@
 import { createServiceRoleClient } from '@/lib/supabase/server';
+import { isMesOrder } from '@/lib/production/mes-orders';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { buttonVariants } from '@/components/ui/button';
@@ -35,7 +36,8 @@ export default async function WorkOrderPreviewPage({ params }: { params: Promise
     delivery_date: workOrder.delivery_date,
     packaging_group: workOrder.packaging_group,
     // '지난 작업의뢰서 가져오기' 가 notes 에 남기는 내부 메모(ERP 주문번호 · 가져온 날)는 종이에 찍지 않는다 (2026-11-10 점검)
-    notes: /지난 작업의뢰서 가져오기/.test(workOrder.notes ?? '') ? null : workOrder.notes,
+    // MES 생산실적으로 만든 의뢰서의 메모도 내부 메모다 — 인쇄물 왼쪽 위에 찍혔다 (2026-11-16 점검 P20)
+    notes: /지난 작업의뢰서 가져오기/.test(workOrder.notes ?? '') || isMesOrder(workOrder.notes) ? null : workOrder.notes,
     items: (items ?? []) as SheetData['items'],
   };
 

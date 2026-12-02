@@ -111,7 +111,9 @@ describe('발주 건 목록 — 끝까지 읽기 (2026-11-10 점검)', () => {
     const { db } = fakeDb({ dgflow_purchase_orders: pos, dgflow_users: [] });
     expect(await listPurchaseOrders(db, { limit: Infinity })).toHaveLength(1500);
     expect(await listPurchaseOrders(db, { limit: 1000 })).toHaveLength(1000);
-    expect(await listPurchaseOrders(db)).toHaveLength(300);
+    expect(await listPurchaseOrders(db, { limit: 300 })).toHaveLength(300);
+    // 기본값은 2,000건 — 300건이면 몇 달 만에 옛 진행 건이 목록에서 사라졌다 (2026-11-16 점검 P16)
+    expect(await listPurchaseOrders(db)).toHaveLength(1500);
   });
 });
 

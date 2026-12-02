@@ -176,9 +176,10 @@ const PO_COLUMNS =
  * 오류를 버려서, 주소 길이 한도에 걸리면 모든 건이 틀린 단계로 보였고, 1,000줄을 넘으면 잘려 포장 일부만 읽힌 건이
  * '완료' 로 계산될 수 있었다 — 그러면 '끝난 건 정리' 가 진행 중인 발주서 원본을 지운다. 틀린 목록보다 오류가 낫다.
  * `limit` 은 최근 몇 건까지 볼지 (1,000 을 넘으면 나눠 읽는다. 끝없이 = Infinity).
+ * 기본값은 2,000건 — 예전 300건은 몇 달 쓰면 넘어, 오래 걸리는 진행 건이 목록에서 말없이 사라졌다 (2026-11-16 점검 P16).
  */
 export async function listPurchaseOrders(supabase: SupabaseClient, opts: { limit?: number } = {}): Promise<PoSummary[]> {
-  const limit = opts.limit ?? 300;
+  const limit = opts.limit ?? 2000;
   const rows = (await fetchAll<PoRow>((a, b) => a >= limit
     ? Promise.resolve({ data: [], error: null })
     : supabase
