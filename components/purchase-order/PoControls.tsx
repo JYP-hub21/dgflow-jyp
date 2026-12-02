@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Ban, CheckCheck, ChevronDown, ChevronUp, Download, Link2, Loader2, Search, Unlink, Upload, UserRound } from 'lucide-react';
+import { Ban, CheckCheck, ChevronDown, ChevronUp, Download, Link2, Loader2, Search, Trash2, Unlink, Upload, UserRound } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import Progress from '@/components/ui/progress';
@@ -145,7 +145,11 @@ interface Candidate {
  * 포장 한 줄 — 작업의뢰서가 붙었으면 번호 · 생산 진행 · 대조 결과,
  * 안 붙었으면 "작업의뢰서 올리기" 와 "등록된 것에서 찾기".
  */
-export function PackageRow({ poId, pkg, canLink }: { poId: string; pkg: PackageView; canLink: boolean }) {
+export function PackageRow({ poId, pkg, canLink, canRemove = false }: {
+  poId: string; pkg: PackageView; canLink: boolean;
+  /** 잘못 저장한 ERP 포장을 지울 수 있는 사람(지목된 담당자 · 관리자)인가 — 작업의뢰서가 안 붙은 포장만 지운다 */
+  canRemove?: boolean;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -177,6 +181,23 @@ export function PackageRow({ poId, pkg, canLink }: { poId: string; pkg: PackageV
       router.refresh();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '처리하지 못했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 잘못 저장한 포장 지우기 — 시트 이름을 바꿔 다시 저장하면 옛 포장이 남아 단계가 '작업의뢰서 수신 중' 에 머물렀다 (점검 P9) */
+  async function removePackage() {
+    if (!confirm(`포장 "${pkg.label}" (${pkg.rows.length}행 · ${pkg.total_quantity}조)을 삭제하시겠습니까?\n잘못 저장한 ERP 포장만 삭제하세요. 발주서 원본은 그대로 남습니다.`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/purchase-orders/${poId}/erp?package_id=${pkg.id}`, { method: 'DELETE' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || '삭제하지 못했습니다.');
+      toast.success('포장을 삭제했습니다.');
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '삭제하지 못했습니다.');
     } finally {
       setBusy(false);
     }
@@ -222,6 +243,12 @@ export function PackageRow({ poId, pkg, canLink }: { poId: string; pkg: PackageV
             <Button variant="outline" size="sm" disabled={busy} onClick={findCandidates}>
               {busy ? <Loader2 className="animate-spin" /> : <Search />}등록된 의뢰서에서 검색
             </Button>
+            {canRemove && !isManualPackage(pkg) && (
+              <button type="button" disabled={busy} title="잘못 저장한 포장 삭제" aria-label={`포장 ${pkg.label} 삭제`} onClick={removePackage}
+                className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-destructive disabled:opacity-40">
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
           </div>
         ) : (
           <span className="text-sm text-muted-foreground">작업의뢰서 대기 중</span>

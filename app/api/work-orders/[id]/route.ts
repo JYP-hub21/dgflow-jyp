@@ -8,6 +8,8 @@ import { MANUAL_SHEET } from '@/lib/purchase-order/manual';
 import { DELIVERY_TABLE } from '@/lib/production/delivery';
 import { loadDeliveredByItem } from '@/lib/production/delivery-store';
 import { isMesWorkOrder, setMesItemQuantity } from '@/lib/production/mes-quantity';
+import { isMissingTable } from '@/lib/production/bokcheung-store';
+import { refreshPackageChecks } from '@/lib/purchase-order/server';
 
 /**
  * 등록한 작업의뢰서 수정 · 삭제 (2026-11-06 회의 "이미 올린 의뢰서를 수정 · 삭제할 수 있어야").
@@ -103,6 +105,7 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ id: str
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
   await syncWorkOrderStatus(supabase, id);
+  await refreshPackageChecks(supabase, id);
   return NextResponse.json({ plan });
 }
 
@@ -117,6 +120,12 @@ export async function DELETE(request: NextRequest, ctx: { params: Promise<{ id: 
     supabase.from('dgflow_cutting_logs').select('id', { count: 'exact', head: true }).eq('work_order_id', id),
     supabase.from(DELIVERY_TABLE).select('id', { count: 'exact', head: true }).eq('work_order_id', id),
   ]);
+  // 기록이 있는지 확인하는 조회가 실패하면 0건으로 보고 묻지 않고 지웠다 (2026-11-16 점검 P18) — 확인하지 못하면 지우지 않는다.
+  // 납품 표는 아직 없을 수 있어(표 없음은 0건) 그 경우만 넘어간다
+  const failed = production.error ?? cutting.error ?? (delivery.error && !isMissingTable(delivery.error) ? delivery.error : null);
+  if (failed) {
+    return NextResponse.json({ error: `생산 · 재단 · 납품 기록이 있는지 확인하지 못해 삭제하지 않았습니다. 잠시 뒤 다시 시도하세요. (${failed.message})` }, { status: 500 });
+  }
   const productionLogs = production.count ?? 0;
   const cuttingLogs = cutting.count ?? 0;
   const deliveryLogs = delivery.error ? 0 : delivery.count ?? 0;
@@ -131,7 +140,12 @@ export async function DELETE(request: NextRequest, ctx: { params: Promise<{ id: 
   const { error: pkgError } = await supabase.from('dgflow_purchase_order_packages')
     .delete().eq('work_order_id', id).eq('sheet_name', MANUAL_SHEET);
   if (pkgError) return NextResponse.json({ error: pkgError.message }, { status: 500 });
+  const { data: gone } = await supabase.from('dgflow_work_orders').select('work_order_number').eq('id', id).maybeSingle();
   const { error } = await supabase.from('dgflow_work_orders').delete().eq('id', id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  // 기록이 딸린 의뢰서를 지우면 생산 · 납품 기록까지 사라진다 — 누가 언제 지웠는지 서버 기록에 남긴다
+  if (productionLogs + cuttingLogs + deliveryLogs > 0) {
+    console.warn(`[work-order-delete] ${gone?.work_order_number ?? id} — 생산 ${productionLogs} · 재단 ${cuttingLogs} · 납품 ${deliveryLogs}건과 함께 삭제, 사용자 ${auth.user.id}`);
+  }
   return NextResponse.json({ deleted: true });
 }

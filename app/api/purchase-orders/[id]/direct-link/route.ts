@@ -89,7 +89,7 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/purchas
     .eq('purchase_order_id', id).is('work_order_id', null).order('seq');
   const converterPkgs = (open ?? []).filter(p => !isManualPackage(p));
   const { data: items } = converterPkgs.length > 0
-    ? await supabase.from('dgflow_work_order_items').select('width_mm, height_mm, quantity').eq('work_order_id', wo.id)
+    ? await supabase.from('dgflow_work_order_items').select('width_mm, height_mm, quantity, product_name').eq('work_order_id', wo.id)
     : { data: [] };
   const checked = converterPkgs.map(p => ({ p, check: compareSizes(p.rows ?? [], items ?? []) }));
   const nearest = closestPackage(converterPkgs, items ?? []);

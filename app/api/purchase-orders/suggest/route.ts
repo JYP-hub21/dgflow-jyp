@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
 
   if (workOrderId) {
     const { data: items } = await supabase
-      .from('dgflow_work_order_items').select('width_mm, height_mm, quantity').eq('work_order_id', workOrderId);
+      .from('dgflow_work_order_items').select('width_mm, height_mm, quantity, product_name').eq('work_order_id', workOrderId);
     const { data: pkgs } = await supabase
       .from('dgflow_purchase_order_packages')
       .select('id, label, sheet_name, rows, purchase_order_id, po:dgflow_purchase_orders!inner(intake_number, site_name, customer_name, stage)')
@@ -80,8 +80,8 @@ export async function GET(request: NextRequest) {
       .limit(300);
     const free = (wos ?? []).filter(w => !taken.has(w.id));
     // 300건의 품목이 1,000줄을 넘어 후보가 빠지던 것 — 끝까지 나눠 읽는다
-    const items = await fetchAllIn<{ work_order_id: string; width_mm: number; height_mm: number; quantity: number }>(free.map(w => w.id), (chunk, a, b) =>
-      supabase.from('dgflow_work_order_items').select('work_order_id, width_mm, height_mm, quantity').in('work_order_id', chunk).order('id').range(a, b));
+    const items = await fetchAllIn<{ work_order_id: string; width_mm: number; height_mm: number; quantity: number; product_name: string | null }>(free.map(w => w.id), (chunk, a, b) =>
+      supabase.from('dgflow_work_order_items').select('work_order_id, width_mm, height_mm, quantity, product_name').in('work_order_id', chunk).order('id').range(a, b));
 
     const ranked = free
       .map(w => ({ w, check: compareSizes(pkg.rows as SizeQty[], (items ?? []).filter(i => i.work_order_id === w.id)) }))

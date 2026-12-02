@@ -2,7 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { hasPermission, type PermissionSubject } from '@/lib/auth/role-guard';
 import { deptOf } from '@/lib/departments';
 import { deriveStage, stalledDays, type PoStage, type StoredStage } from './stage';
-import type { CheckResult } from './match';
+import { compareSizes, type CheckResult } from './match';
+import { isManualPackage } from './manual';
 import { SITE_SELECT, toWorkOrderSite, type WorkOrderSite } from '@/lib/work-order/site';
 import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 
@@ -10,12 +11,34 @@ import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 
 export type EventAction =
   | 'submitted' | 'downloaded' | 'viewed' | 'checked' | 'assigned' | 'erp_opened' | 'erp_saved'
-  | 'linked' | 'unlinked' | 'cancelled' | 'edited' | 'purged';
+  | 'linked' | 'unlinked' | 'cancelled' | 'edited' | 'purged' | 'package_removed';
 
 export async function logEvent(
   supabase: SupabaseClient, poId: string, userId: string | null, action: EventAction, detail: Record<string, unknown> = {},
 ) {
   await supabase.from('dgflow_purchase_order_events').insert({ purchase_order_id: poId, user_id: userId, action, detail });
+}
+
+/**
+ * 작업의뢰서 품목이 바뀐 뒤 — 그 의뢰서가 붙은 포장의 대조 결과를 다시 계산한다.
+ * 예전에는 연결할 때 한 번만 계산해, 틀린 의뢰서를 고쳐 다시 올려도 빨강 · 초록이 그대로였다 (2026-11-16 점검 P10).
+ * 실패해도 던지지 않는다 — 품목 수정 자체는 이미 끝났다.
+ */
+export async function refreshPackageChecks(supabase: SupabaseClient, workOrderId: string): Promise<void> {
+  try {
+    const { data: pkgs } = await supabase.from('dgflow_purchase_order_packages')
+      .select('id, sheet_name, rows').eq('work_order_id', workOrderId);
+    const targets = (pkgs ?? []).filter(p => !isManualPackage(p));
+    if (targets.length === 0) return;
+    const items = await fetchAll<{ width_mm: number; height_mm: number; quantity: number; product_name: string | null }>((a, b) => supabase
+      .from('dgflow_work_order_items').select('width_mm, height_mm, quantity, product_name').eq('work_order_id', workOrderId).order('id').range(a, b));
+    for (const p of targets) {
+      await supabase.from('dgflow_purchase_order_packages')
+        .update({ check_result: compareSizes((p.rows ?? []) as { width_mm: number; height_mm: number; quantity: number }[], items) }).eq('id', p.id);
+    }
+  } catch (e) {
+    console.warn('[refreshPackageChecks]', workOrderId, e instanceof Error ? e.message : e);
+  }
 }
 
 /** 담당자로 지목받을 수 있는 사람 — 발주서 처리 권한이 있는 활성 사용자 */

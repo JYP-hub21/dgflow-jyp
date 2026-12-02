@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { CheckCheck, Loader2, Save, Trash2, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,8 @@ import QtyStepper from '@/components/production/QtyStepper';
 import { blockTotals, itemNo, sizeText } from '@/lib/production/item-view';
 import { deliveredByItem, deliveryTodo, groupDeliveries, type DeliveryLog } from '@/lib/production/delivery';
 import { cn } from '@/lib/utils';
+import { useWorkDate } from '@/components/production/useWorkDate';
+import { isFutureDate, isTooFarAhead, relativeDayLabel } from '@/lib/production/work-date';
 
 export interface DeliveryItem {
   id: string;
@@ -38,7 +40,10 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
 }) {
   const [logs, setLogs] = useState<DeliveryLog[]>([]);
   const [storage, setStorage] = useState<'db' | 'none' | null>(null);
-  const [date, setDate] = useState(defaultDate);
+  // 화면을 켜 둔 채 날이 바뀌면(날짜를 직접 고르지 않았을 때) 오늘로 따라간다 (점검 P14)
+  const { date, setDate, today, rolledFrom } = useWorkDate(defaultDate);
+  /** 응답을 못 받은 저장 — 서버에 들어갔는지 모른다. 다시 보내기 전에 기록을 읽어 대조한다 (점검 P15) */
+  const unsure = useRef<{ known: Set<string>; date: string; list: { work_order_item_id: string; quantity: number }[] } | null>(null);
   const [note, setNote] = useState('');
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -56,15 +61,17 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
         const message = body.error ?? '납품 기록을 불러오지 못했습니다.';
         setLoadError(message);
         toast.error(message);
-        return;
+        return null;
       }
       setLoadError(null);
       setLogs(body.logs ?? []);
       setStorage(body.storage);
+      return (body.logs ?? []) as DeliveryLog[];
     } catch {
       setLoadError('인터넷 연결이 끊겨 납품 기록을 불러오지 못했습니다.');
       toast.error('인터넷 연결이 끊겨 납품 기록을 불러오지 못했습니다.');
     }
+    return null;
   }, [workOrderId]);
 
   useEffect(() => { load(); }, [load]);
@@ -98,18 +105,69 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
     });
   }
 
+  /**
+   * 응답을 못 받은 저장이 실제로는 들어갔는지 — 한 번에 넣으므로 전부 들어갔거나 하나도 안 들어갔다.
+   * 그 저장 전에 없던 기록 가운데 품목 · 납품일 · 수량이 같은 것이 보낸 줄마다 있으면 들어간 것이다
+   */
+  function landed(fresh: DeliveryLog[]): boolean {
+    const pending = unsure.current;
+    if (!pending) return false;
+    const used = new Set<string>();
+    return pending.list.every(i => {
+      const hit = fresh.find(l => !pending.known.has(l.id) && !used.has(l.id) && l.work_order_item_id === i.work_order_item_id
+        && l.delivery_date === pending.date && l.quantity === i.quantity);
+      if (hit) used.add(hit.id);
+      return !!hit;
+    });
+  }
+
   async function save() {
     const list = Object.entries(quantities)
       .map(([work_order_item_id, v]) => ({ work_order_item_id, quantity: parseInt(v) || 0 }))
       .filter(i => i.quantity > 0);
     if (list.length === 0 || !date) return;
+    // 내일 들어갈 것을 오늘 적을 수는 있다 — 다만 잘못 고른 날짜일 수 있어 한 번 묻는다 (2026-11-27 시연)
+    if (isFutureDate(date, today) && !confirm(`납품일(${date})이 오늘(${today})보다 뒤입니다(${relativeDayLabel(date, today)}). 이 날짜로 저장하시겠습니까?`)) return;
     setSaving(true);
     try {
-      const res = await fetch('/api/deliveries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ work_order_id: workOrderId, delivery_date: date, note, items: list }),
-      });
+      // 지난번에 응답을 못 받은 저장이 있으면 다시 보내기 전에 확인한다 — 두 번 들어가지 않게 (점검 P15)
+      if (unsure.current) {
+        const fresh = await load();
+        if (!fresh) return;
+        const was = landed(fresh);
+        unsure.current = null;
+        if (was) {
+          toast.success('지난번 저장이 이미 반영되어 있어 다시 저장하지 않았습니다.');
+          setQuantities({});
+          setNote('');
+          onChanged?.();
+          return;
+        }
+      }
+      const known = new Set(logs.map(l => l.id));
+      let res: Response;
+      try {
+        res = await fetch('/api/deliveries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ work_order_id: workOrderId, delivery_date: date, note, items: list }),
+        });
+      } catch {
+        // 연결이 끊겼다 — 서버에는 들어갔을 수도 있다. 기록을 다시 읽어 들어갔으면 끝내고, 못 읽으면 기억해 둔다
+        unsure.current = { known, date, list };
+        const fresh = await load();
+        if (fresh && landed(fresh)) {
+          unsure.current = null;
+          toast.success(`${date} 납품 ${totalInput}조를 저장했습니다.`);
+          setQuantities({});
+          setNote('');
+          onChanged?.();
+          return;
+        }
+        if (fresh) unsure.current = null;
+        toast.error('인터넷 연결이 끊겨 저장하지 못했습니다. 입력한 수량은 그대로 두었습니다 — 연결을 확인하고 다시 저장하세요.');
+        return;
+      }
       const body = await res.json().catch(() => ({}));
       if (!res.ok) { toast.error(body.error ?? '저장하지 못했습니다.'); return; }
       toast.success(`${date} 납품 ${totalInput}조를 저장했습니다.`);
@@ -117,13 +175,13 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
       setNote('');
       await load();
       onChanged?.();
-    } catch {
-      // 연결이 끊겼다 — 입력한 수량은 칸에 남겨 다시 누를 수 있게 한다 (2026-11-10 점검)
-      toast.error('인터넷 연결이 끊겨 저장하지 못했습니다. 입력한 수량은 그대로 두었습니다 — 연결을 확인하고 다시 저장하세요.');
     } finally {
       setSaving(false);
     }
   }
+
+  const farAhead = !!date && isTooFarAhead(date, today);
+  const dateNote = !date || date === today ? '' : `오늘 아님 · ${relativeDayLabel(date, today)}`;
 
   /** 지우기 전에 묻는다 — 생산 기록 지우기와 같다 (2026-11-10 점검) */
   async function remove(log: DeliveryLog) {
@@ -178,7 +236,13 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
         <div className="flex flex-wrap items-end gap-3">
           <label className="space-y-1.5">
             <span className="block text-[13px] font-semibold">납품일</span>
-            <Input type="date" className="w-44 max-w-full" value={date} onChange={e => setDate(e.target.value)} disabled={!editable} />
+            <span className="flex flex-wrap items-center gap-2">
+              <Input type="date" className="w-44 max-w-full" value={date} aria-invalid={farAhead} onChange={e => setDate(e.target.value)} disabled={!editable} />
+              {dateNote && (
+                <span className={cn('whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold',
+                  farAhead ? 'bg-destructive/10 text-destructive' : 'bg-warning-50 text-amber-900')}>{dateNote}</span>
+              )}
+            </span>
           </label>
           <label className="space-y-1.5">
             <span className="block text-[13px] font-semibold">비고 <span className="font-normal text-muted-foreground">(선택)</span></span>
@@ -197,12 +261,22 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
         </p>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" onClick={fillProduced} disabled={!editable}><CheckCheck />생산분 전량 입력</Button>
-          <Button onClick={save} disabled={!editable || saving || totalInput === 0 || !date}>
+          <Button onClick={save} disabled={!editable || saving || totalInput === 0 || !date || farAhead}>
             <Save />{saving ? '저장 중…' : `납품 저장${totalInput > 0 ? ` (${totalInput}조)` : ''}`}
           </Button>
         </div>
       </div>
 
+      {farAhead && (
+        <p role="alert" className="border-b bg-destructive/5 px-4 py-2 text-sm font-medium text-destructive">
+          납품일({date})이 오늘보다 한 달 넘게 뒤입니다. 연도와 달을 확인하세요.
+        </p>
+      )}
+      {rolledFrom && (
+        <p className="border-b bg-brand-50 px-4 py-2 text-sm text-brand-800">
+          화면을 열어 둔 사이 날짜가 바뀌어 납품일을 {rolledFrom}에서 오늘({today})로 바꿨습니다. 어제 납품분이면 납품일을 다시 선택하세요.
+        </p>
+      )}
       {overProduced.length > 0 && totalInput > 0 && (
         <p className="flex items-center gap-1.5 border-b bg-warning-50 px-4 py-2 text-sm font-medium text-warning">
           <TriangleAlert className="h-4 w-4 shrink-0" />생산 수량을 넘는 품목이 {overProduced.length}건 있습니다. 재고분이 아니면 수량을 확인하세요.
@@ -241,7 +315,7 @@ export default function DeliveryPanel({ workOrderId, items, canEdit, defaultDate
         <>
           <div className="h-16 md:hidden" aria-hidden />
           <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 border-t bg-card/95 px-4 py-2.5 shadow-[0_-4px_12px_-6px_rgba(16,32,48,0.18)] backdrop-blur md:hidden print:hidden">
-            <Button className="h-12 w-full text-base" onClick={save} disabled={saving || !date}>
+            <Button className="h-12 w-full text-base" onClick={save} disabled={saving || !date || farAhead}>
               <Save />{saving ? '저장 중…' : `납품 저장 (${totalInput}조)`}
             </Button>
           </div>

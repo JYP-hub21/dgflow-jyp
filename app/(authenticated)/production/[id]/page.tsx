@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -34,6 +34,8 @@ import ContactCard from '@/components/work-order/ContactCard';
 import SiteBadge from '@/components/work-order/SiteBadge';
 import ReceiptButton from '@/components/work-order/ReceiptButton';
 import { isMesOrder } from '@/lib/production/mes-orders';
+import { useWorkDate } from '@/components/production/useWorkDate';
+import { isFutureDate, relativeDayLabel } from '@/lib/production/work-date';
 
 interface WorkOrderItem {
   id: string;
@@ -50,12 +52,8 @@ interface WorkOrderItem {
   item_no: number | null;
 }
 
-/** 이 PC(한국 시간) 기준 오늘 — toISOString 은 UTC 라 새벽 0~9시에 전날로 잡혔다 */
-function localToday() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
+/** 연결이 끊겨 서버에 들어갔는지 모르는 저장 — 다음에 저장하기 전에 기록을 다시 읽어 확인한다 */
+interface UnsureSave { itemId: string; qty: number; date: string; shift: 'day' | 'night'; line: number }
 
 type WorkOrderHead = WorkOrderLabelSource & { work_order_number: string; production_site?: string | null; outsource_partner?: unknown; notes?: string | null };
 
@@ -67,7 +65,8 @@ export default function ProductionInputPage() {
   const [items, setItems] = useState<WorkOrderItem[]>([]);
   const [workOrder, setWorkOrder] = useState<WorkOrderHead | null>(null);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [productionDate, setProductionDate] = useState(localToday);
+  // 화면을 켜 둔 채 날이 바뀌면(날짜를 직접 고르지 않았을 때) 오늘로 따라간다 (점검 P14)
+  const { date: productionDate, setDate: setProductionDate, today, rolledFrom } = useWorkDate();
   const [shift, setShift] = useState<'day' | 'night'>('day');
   const [lineNumber, setLineNumber] = useState('1');
   // 호기 — 이름을 바꾸고 더할 수 있다 (표가 생기기 전에는 1호기 · 2호기)
@@ -95,6 +94,8 @@ export default function ProductionInputPage() {
   const [view, setView] = useState<'items' | 'dates'>('items');
   /** 수신 확인 전이면 생산을 못 넣는다 (2026-11-09) — 서버도 같은 판정으로 막는다 */
   const [receiptNeeded, setReceiptNeeded] = useState(false);
+  /** 응답을 못 받은 저장과, 그 저장을 보내기 전에 있던 기록 id — 두 번 들어가지 않게 다음 저장 전에 대조한다 (점검 P15) */
+  const unsure = useRef<{ known: Set<string>; saves: UnsureSave[] } | null>(null);
 
   useEffect(() => {
     supabase.from('dgflow_work_orders')
@@ -139,14 +140,36 @@ export default function ProductionInputPage() {
         .range(from, to) as unknown as PromiseLike<{ data: ProductionLog[] | null; error: { message: string } | null }>);
       setLogs(data);
       setLoadError('');
+      return data;
     } catch (e) {
       setLoadError(`생산 기록을 불러오지 못했습니다 — 새로고침하세요. (${e instanceof Error ? e.message : e})`);
+      return null;
     }
   }
 
   /** 기록을 고치거나 지우면 품목의 완료 수량도 바뀐다 */
   async function reload() {
-    await Promise.all([loadItems(), loadLogs()]);
+    const [, fresh] = await Promise.all([loadItems(), loadLogs()]);
+    return fresh;
+  }
+
+  /**
+   * 응답을 못 받은 저장이 실제로는 들어갔는지 — 그 저장 전에 없던 기록 가운데 품목 · 날짜 · 주야 · 호기 · 수량이 같은 것이 있으면 들어간 것이다.
+   * 들어간 것으로 확인된 품목 id 를 돌려준다. 기록을 못 읽었으면(fresh 가 null) 아무것도 확인하지 못한다
+   */
+  function confirmUnsure(fresh: ProductionLog[] | null): Set<string> {
+    const done = new Set<string>();
+    const pending = unsure.current;
+    if (!pending || !fresh) return done;
+    const used = new Set<string>();
+    for (const s of pending.saves) {
+      const hit = fresh.find(l => !pending.known.has(l.id) && !used.has(l.id) && l.work_order_item_id === s.itemId
+        && l.production_date === s.date && l.quantity_completed === s.qty
+        && (l.shift ?? 'day') === s.shift && (l.line_number ?? 1) === s.line);
+      if (hit) { used.add(hit.id); done.add(s.itemId); }
+    }
+    unsure.current = null;
+    return done;
   }
 
   const setQty = (itemId: string, value: string) => {
@@ -163,11 +186,35 @@ export default function ProductionInputPage() {
 
   // 전체 저장
   async function handleSaveAll() {
-    const entries = Object.entries(quantities).filter(([_, v]) => parseInt(v) > 0);
+    let entries = Object.entries(quantities).filter(([_, v]) => parseInt(v) > 0);
     if (entries.length === 0) return;
 
     setSaving(true);
     setSaveError('');
+    // 지난번에 응답을 못 받은 저장이 있으면, 다시 보내기 전에 기록부터 읽어 이미 들어간 것은 뺀다 — 두 번 들어가지 않게 (점검 P15)
+    let known = new Set(logs.map(l => l.id));
+    if (unsure.current) {
+      const fresh = await loadLogs();
+      if (!fresh) {
+        setSaving(false);
+        setSaveError('인터넷 연결을 확인하세요. 지난번 저장이 들어갔는지 확인한 뒤에 다시 저장합니다 — 입력한 수량은 그대로 두었습니다.');
+        return;
+      }
+      const already = confirmUnsure(fresh);
+      known = new Set(fresh.map(l => l.id));
+      if (already.size > 0) {
+        entries = entries.filter(([id]) => !already.has(id));
+        setQuantities(Object.fromEntries(entries));
+        await loadItems();
+        if (entries.length === 0) {
+          setSaving(false);
+          setSaved(true);
+          setTimeout(() => setSaved(false), 3000);
+          return;
+        }
+      }
+    }
+    const lost: UnsureSave[] = [];
     // 저장에 실패한 품목은 입력칸에 남겨 다시 누를 수 있게 한다 — 예전에는 409 말고는 실패를 무시하고
     // 칸을 비운 뒤 "저장했습니다" 를 띄웠다(세션 만료 · 의뢰 수량 넘김 · 네트워크 오류). 2026-11-10 전체 점검
     const failed: Record<string, string> = {};
@@ -191,6 +238,7 @@ export default function ProductionInputPage() {
           });
         } catch {
           failed[itemId] = qty;
+          lost.push({ itemId, qty: parseInt(qty), date: productionDate, shift, line: parseInt(lineNumber) });
           reasons.push('인터넷 연결이 끊겼습니다');
           continue;
         }
@@ -207,8 +255,12 @@ export default function ProductionInputPage() {
         }
       }
     } finally {
+      // 응답을 못 받은 저장은 서버에 들어갔을 수도 있다 — 기록을 다시 읽어 들어간 것은 칸에서 지운다.
+      // 지금도 못 읽으면 기억해 두었다가 다음 저장 전에 확인한다
+      if (lost.length > 0) unsure.current = { known, saves: lost };
+      const fresh = await reload();
+      if (lost.length > 0 && fresh) for (const id of confirmUnsure(fresh)) delete failed[id];
       setQuantities(failed);
-      await reload();
       setSaving(false);
     }
     if (Object.keys(failed).length > 0) {
@@ -262,6 +314,10 @@ export default function ProductionInputPage() {
   const blockEnds = new Map(blocks.map(b => [b.endIndex, b]));
   const blockStarts = new Map(blocks.map((b, k) => [k === 0 ? 0 : blocks[k - 1].endIndex + 1, b]));
   const lineOptions = activeLines(lines).map(l => ({ value: String(l.line_number), label: l.name }));
+  // 생산은 이미 만든 것을 적는다 — 오늘보다 뒤의 날짜로는 저장하지 못한다 (2026-11-27 시연, 서버도 막는다)
+  const futureDate = !!productionDate && isFutureDate(productionDate, today);
+  const dateNote = !productionDate ? '' : futureDate ? '오늘보다 뒤' : productionDate === today ? '오늘' : `오늘 아님 · ${relativeDayLabel(productionDate, today)}`;
+  const blocked = saving || receiptNeeded || !hasInput || overCount > 0 || futureDate || !productionDate;
   const site = workOrder ? toWorkOrderSite(workOrder) : null;
 
   return (
@@ -284,7 +340,7 @@ export default function ProductionInputPage() {
             {totalInput > 0 && <p className="text-sm font-semibold text-brand-700">입력 {totalInput}조</p>}
           </div>
         </div>
-        <Button onClick={handleSaveAll} disabled={saving || receiptNeeded || !hasInput || overCount > 0} size="lg" className="mt-3 w-full">
+        <Button onClick={handleSaveAll} disabled={blocked} size="lg" className="mt-3 w-full">
           {saved ? <CheckCircle /> : <Save />}
           {saving ? '저장 중…' : saved ? '저장했습니다' : `전체 저장${totalInput > 0 ? ` (${totalInput}조)` : ''}`}
         </Button>
@@ -336,13 +392,23 @@ export default function ProductionInputPage() {
         <span className="tabular font-medium">
           {productionDate} · {shift === 'night' ? '야간' : '주간'} · {lineName(lines, Number(lineNumber))}
         </span>
+        {productionDate !== today && (
+          <span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', futureDate ? 'bg-destructive/10 text-destructive' : 'bg-warning-50 text-amber-900')}>{dateNote}</span>
+        )}
         <span className="ml-auto font-semibold text-brand-700">{showOptions ? '닫기' : '변경'}</span>
       </button>
 
       <Card className={showOptions ? '' : 'hidden md:flex'}>
         <CardContent className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:gap-8">
           <Field label="생산일자">
-            <Input type="date" className="w-44" value={productionDate} onChange={e => setProductionDate(e.target.value)} />
+            <div className="flex flex-wrap items-center gap-2">
+              <Input type="date" className="w-44" value={productionDate} max={today} aria-invalid={futureDate}
+                onChange={e => setProductionDate(e.target.value)} />
+              {dateNote && (
+                <span className={cn('whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold',
+                  futureDate ? 'bg-destructive/10 text-destructive' : productionDate === today ? 'bg-muted text-muted-foreground' : 'bg-warning-50 text-amber-900')}>{dateNote}</span>
+              )}
+            </div>
           </Field>
           <Field label="주 / 야간">
             <Segmented value={shift} onChange={setShift}
@@ -363,6 +429,16 @@ export default function ProductionInputPage() {
           )}
         </CardContent>
       </Card>
+      {futureDate && (
+        <p role="alert" className="break-keep rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-2.5 text-sm font-medium text-destructive">
+          생산일자({productionDate})가 오늘({today})보다 뒤입니다. 생산은 실제로 만든 날짜로 입력합니다 — 생산일자를 오늘이나 지난 날짜로 바꾸면 저장할 수 있습니다.
+        </p>
+      )}
+      {rolledFrom && !futureDate && (
+        <p className="break-keep rounded-lg bg-brand-50 px-4 py-2.5 text-sm text-brand-800">
+          화면을 열어 둔 사이 날짜가 바뀌어 생산일자를 {rolledFrom}에서 오늘({today})로 바꿨습니다. 어제 생산분이면 생산일자를 다시 선택하세요.
+        </p>
+      )}
       {/* 폰 — 발주서 올린 사람 · 외주면 업체 */}
       {(contact !== undefined || site?.site === 'outsource') && (
         <div className="space-y-2 md:hidden">
@@ -586,7 +662,7 @@ export default function ProductionInputPage() {
               <span className="text-muted-foreground">생산량을 입력하면 저장할 수 있습니다</span>
             )}
           </div>
-          <Button size="lg" onClick={handleSaveAll} disabled={saving || receiptNeeded || !hasInput || overCount > 0} className="min-w-44">
+          <Button size="lg" onClick={handleSaveAll} disabled={blocked} className="min-w-44">
             <Save />{saving ? '저장 중…' : '전체 저장'}
           </Button>
         </div>

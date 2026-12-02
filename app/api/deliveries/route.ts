@@ -9,6 +9,8 @@ import { loadDeliveries } from '@/lib/production/delivery-store';
 import { isMissingTable } from '@/lib/production/bokcheung-store';
 import { syncWorkOrderStatus } from '@/lib/work-order/stage';
 import { proRataArea } from '@/lib/production/produced-quantity';
+import { kstToday } from '@/lib/kst-date';
+import { DELIVERY_MAX_AHEAD_DAYS, isTooFarAhead } from '@/lib/production/work-date';
 
 /**
  * 납품 기록 (2026-11-06 회의).
@@ -45,6 +47,11 @@ export async function POST(request: NextRequest) {
   const entries = (body?.items ?? []).filter(i => Number.isInteger(i.quantity) && i.quantity! > 0);
   if (!body?.work_order_id || !isIsoDate(body.delivery_date ?? null) || entries.length === 0) {
     return NextResponse.json({ error: '납품일과 수량을 입력하세요.' }, { status: 400 });
+  }
+
+  // 내일 들어갈 것을 오늘 적을 수는 있다. 한 달 넘게 뒤면 연도 · 달을 잘못 친 것으로 보고 받지 않는다 (2026-11-27 시연)
+  if (isTooFarAhead(body.delivery_date!, kstToday())) {
+    return NextResponse.json({ error: `납품일(${body.delivery_date})이 오늘보다 ${DELIVERY_MAX_AHEAD_DAYS}일 넘게 뒤입니다. 날짜를 확인하세요.` }, { status: 400 });
   }
 
   const supabase = createServiceRoleClient();

@@ -8,6 +8,7 @@ import NativeSelect from '@/components/ui/native-select';
 import { Pencil, Trash2, Check, X } from 'lucide-react';
 import { useProductionLines } from './useProductionLines';
 import { activeLines, lineName } from '@/lib/production/lines';
+import { localToday } from './useWorkDate';
 
 /**
  * 저장한 생산 기록 — 날짜별로 묶고, 기록 한 줄마다 고치거나 지운다.
@@ -34,7 +35,7 @@ interface Draft { qty: string; date: string; shift: 'day' | 'night'; line: strin
 interface Props {
   logs: ProductionLog[];
   /** 기록을 고치거나 지운 뒤 품목·기록을 다시 읽는다 */
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   /** 품목 행 아래에 펼칠 때는 품명·합계를 다시 쓰지 않는다 */
   compact?: boolean;
   /** 아래쪽 전체 기록은 보기만 한다 — 고치는 곳은 품목 행 하나로 둔다 */
@@ -170,7 +171,7 @@ export default function ProductionLogList({ logs, onChanged, compact, readOnly }
                         </label>
                         <label className="space-y-1">
                           <span className="block text-xs font-semibold text-muted-foreground">생산일자</span>
-                          <Input type="date" value={draft.date} className="h-11 w-40"
+                          <Input type="date" value={draft.date} max={localToday()} className="h-11 w-40"
                             onChange={e => setDraft({ ...draft, date: e.target.value })} />
                         </label>
                         <label className="space-y-1">

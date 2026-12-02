@@ -13,7 +13,7 @@ import NativeSelect from '@/components/ui/native-select';
 import Segmented from '@/components/ui/segmented';
 import PageHeader from '@/components/layout/PageHeader';
 import { cn } from '@/lib/utils';
-import { Plus, Sun, Moon } from 'lucide-react';
+import { Plus, Sun, Moon, Trash2 } from 'lucide-react';
 
 interface RawGlass { id: string; glass_type: string; width_mm: number; height_mm: number; area_m2: number; }
 interface CuttingLog { id: string; product_name: string; quantity: number; raw_glass_type: string; raw_width_mm: number; raw_height_mm: number; raw_quantity: number; raw_area_m2: number; shift: string; is_manual: boolean; remark: string; cutting_date: string; }
@@ -85,6 +85,18 @@ export default function CuttingInputPage() {
 
     setProductName(''); setQuantity(''); setSelectedGlass(''); setRawQuantity(''); setRemark(''); setIsManual(false);
     setSaving(false);
+    loadLogs();
+  }
+
+  /** 잘못 넣은 기록 지우기 — 묻고 지운다 */
+  async function handleRemove(log: CuttingLog) {
+    if (!confirm(`${log.cutting_date} ${log.product_name} ${log.quantity}장 재단 기록을 삭제하시겠습니까?`)) return;
+    const res = await fetch(`/api/cutting?id=${log.id}`, { method: 'DELETE' }).catch(() => null);
+    if (!res || !res.ok) {
+      const body = res ? await res.json().catch(() => ({})) : {};
+      alert(`재단 기록을 삭제하지 못했습니다${body.error ? `: ${body.error}` : res ? ` (${res.status})` : ' — 인터넷 연결을 확인하세요'}`);
+      return;
+    }
     loadLogs();
   }
 
@@ -161,12 +173,13 @@ export default function CuttingInputPage() {
                 <TableHead className="text-right">원판 수량</TableHead>
                 <TableHead className="text-right">원판 면적(M²)</TableHead>
                 <TableHead>구분</TableHead>
-                <TableHead className="pr-5">비고</TableHead>
+                <TableHead>비고</TableHead>
+                <TableHead className="w-12 pr-5"><span className="sr-only">삭제</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {logs.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="py-10 text-center text-muted-foreground">재단 기록이 없습니다</TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">재단 기록이 없습니다</TableCell></TableRow>
               ) : logs.map(log => (
                 <TableRow key={log.id}>
                   <TableCell className="tabular pl-5">{log.cutting_date}</TableCell>
@@ -181,7 +194,13 @@ export default function CuttingInputPage() {
                       {log.is_manual && <Badge variant="warning">오도시</Badge>}
                     </span>
                   </TableCell>
-                  <TableCell className="pr-5 text-xs text-muted-foreground">{log.remark || ''}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{log.remark || ''}</TableCell>
+                  <TableCell className="pr-5 text-right">
+                    <button type="button" aria-label="재단 기록 삭제" title="삭제" onClick={() => handleRemove(log)}
+                      className="-m-2 p-2 text-muted-foreground hover:text-destructive">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

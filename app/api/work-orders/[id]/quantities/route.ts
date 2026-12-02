@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasAnyPermission } from '@/lib/auth/role-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
+import { refreshPackageChecks } from '@/lib/purchase-order/server';
 import { isMesWorkOrder, setMesItemQuantity } from '@/lib/production/mes-quantity';
 
 /**
@@ -42,5 +43,6 @@ export async function PATCH(request: NextRequest, ctx: { params: Promise<{ id: s
     return NextResponse.json({ error: `${changed}건을 고친 뒤 멈췄습니다: ${e instanceof Error ? e.message : ''}` }, { status: 500 });
   }
   await supabase.from('dgflow_work_orders').update({ updated_at: new Date().toISOString() }).eq('id', id);
+  await refreshPackageChecks(supabase, id);
   return NextResponse.json({ changed });
 }

@@ -242,7 +242,7 @@ export default function ImportWorkOrdersPage() {
                 {(remainingStatus === 'active' || Object.values(statusByOrder).includes('active')) && producedFromShipped && (
                   <p className="flex items-start gap-1.5 rounded-lg bg-warning-50 px-3 py-2 text-xs">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-                    진행 중 의뢰서의 품목에 생산 실적을 새로 입력하면, 그 품목의 완료 수량은 출고 기준으로 입력해 둔 값 대신 새로 입력한 실적의 합으로 변경됩니다.
+                    진행 중 의뢰서의 품목에 생산 실적을 새로 입력하면, 출고 기준으로 입력해 둔 수량에 새로 입력한 실적이 더해집니다.
                   </p>
                 )}
               </div>

@@ -30,6 +30,7 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   unlinked: d => `작업의뢰서 ${d.work_order_number ?? ''} 연결을 해제했습니다 (${d.package})`,
   cancelled: () => '접수를 취소했습니다',
   edited: () => '내용을 수정했습니다',
+  package_removed: d => `ERP 포장을 삭제했습니다 — ${d.package ?? ''}${d.sheet_name ? ` (${d.sheet_name})` : ''}`,
   purged: d => `저장 공간 정리로 파일을 삭제했습니다${Array.isArray(d.files) && d.files.length ? ` — ${d.files.join(', ')}` : ''}`,
 };
 
@@ -168,7 +169,7 @@ export default async function PurchaseOrderDetailPage({ params }: { params: Prom
               <div key={sheet} className="space-y-2">
                 {sheets.length > 1 && <p className="text-sm font-semibold">{sheet || '차수 미지정'}</p>}
                 {po.packages.filter(p => p.sheet_name === sheet).map(p => (
-                  <PackageRow key={p.id} poId={po.id} pkg={p} canLink={canLink && !cancelled} />
+                  <PackageRow key={p.id} poId={po.id} pkg={p} canLink={canLink && !cancelled} canRemove={canErp && !cancelled} />
                 ))}
               </div>
             ))}
