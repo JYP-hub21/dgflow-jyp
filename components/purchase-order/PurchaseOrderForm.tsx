@@ -23,9 +23,11 @@ interface Assignee { id: string; name: string; department: string | null; positi
  * 파일은 브라우저가 저장소에 직접 45MB 조각으로 올린다 (서버를 거치면 4.5MB 에서 막힌다).
  * 다 올라가면 서버에 "이 파일들로 건을 만들어 달라" 고 알린다.
  */
-export default function PurchaseOrderForm({ meId, assignees, customers, sites }: {
+export default function PurchaseOrderForm({ meId, assignees, defaultAssigneeId, customers, sites }: {
   meId: string;
   assignees: Assignee[];
+  /** 미리 골라 둘 담당자 — 2026-11-27 회의 "기본으로 담당 사원이 골라져 있고 필요하면 바꾸게" (lib/purchase-order/server.ts) */
+  defaultAssigneeId?: string | null;
   customers: string[];
   sites: string[];
 }) {
@@ -35,7 +37,7 @@ export default function PurchaseOrderForm({ meId, assignees, customers, sites }:
   const [site, setSite] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [memo, setMemo] = useState('');
-  const [assigneeId, setAssigneeId] = useState('');
+  const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? '');
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState('');
 
@@ -140,6 +142,9 @@ export default function PurchaseOrderForm({ meId, assignees, customers, sites }:
                 </button>
               ))}
             </div>
+          )}
+          {assignees.length > 1 && defaultAssigneeId && assigneeId === defaultAssigneeId && (
+            <p className="mt-1.5 text-xs text-muted-foreground">기본 담당자가 선택되어 있습니다. 다른 사람에게 보내려면 눌러서 변경하세요.</p>
           )}
         </div>
 

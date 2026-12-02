@@ -64,6 +64,34 @@ export async function listAssignees(supabase: SupabaseClient) {
     .map(u => ({ id: u.id as string, name: u.name as string, department: u.department as string | null, position: u.position as string | null }));
 }
 
+/**
+ * 발주서 등록 화면에서 미리 골라 둘 담당자 (2026-11-27 회의 "담당자는 기본으로 업무지원부 담당 사원으로 골라져 있고, 바꿀 필요가 있으면 바꾸게").
+ * ① 환경변수 PO_DEFAULT_ASSIGNEE_ID(사용자 id — 이름은 저장소에 두지 않는다) ② 내가 지난번에 지목한 사람 ③ 지금까지 가장 많이 지목된 사람
+ * ④ 고를 사람이 한 명뿐이면 그 사람. 목록(listAssignees)에 있는 사람만 고른다. 없으면 null — 사람이 직접 고른다.
+ */
+export async function defaultAssigneeId(supabase: SupabaseClient, assignees: { id: string }[], userId: string): Promise<string | null> {
+  const allowed = new Set(assignees.map(a => a.id));
+  if (allowed.size === 0) return null;
+  const fixed = process.env.PO_DEFAULT_ASSIGNEE_ID;
+  if (fixed && allowed.has(fixed)) return fixed;
+  try {
+    const { data: mine } = await supabase.from('dgflow_purchase_orders').select('assignee_id')
+      .eq('created_by', userId).not('assignee_id', 'is', null).order('created_at', { ascending: false }).limit(1);
+    const last = mine?.[0]?.assignee_id as string | undefined;
+    if (last && allowed.has(last)) return last;
+    const { data: recent } = await supabase.from('dgflow_purchase_orders').select('assignee_id')
+      .not('assignee_id', 'is', null).order('created_at', { ascending: false }).limit(200);
+    const counts = new Map<string, number>();
+    for (const r of recent ?? []) {
+      const id = r.assignee_id as string;
+      if (allowed.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const top = [...counts].sort((a, b) => b[1] - a[1])[0];
+    if (top) return top[0];
+  } catch { /* 기본값은 편의일 뿐 — 못 읽으면 사람이 고른다 */ }
+  return allowed.size === 1 ? [...allowed][0] : null;
+}
+
 /** 접수번호 P{YYMMDD}-{NN} — 한국 날짜 기준, 그날 들어온 순서 */
 export async function nextIntakeNumber(supabase: SupabaseClient): Promise<string> {
   const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: '2-digit', month: '2-digit', day: '2-digit' })
