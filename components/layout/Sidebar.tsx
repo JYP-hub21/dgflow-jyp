@@ -13,6 +13,7 @@ import { DEPT_STYLE } from './dept-style';
 import { MENU_ICONS } from './menu-icons';
 import { KeyRound, LayoutDashboard, LogOut, Menu, X } from 'lucide-react';
 import { InstallApp } from './AppShell';
+import PushToggle from './PushToggle';
 import Logo from './Logo';
 import AccountDialog from './AccountDialog';
 import { INITIAL_PASSWORD_FLAG } from '@/lib/auth/account';
@@ -267,6 +268,7 @@ export default function Sidebar({ userName, user, department, position, badges: 
         {/* 사용자 */}
         <div className="border-t border-sidebar-border p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
           <InstallApp />
+          <PushToggle />
           <div className="flex items-center gap-3 rounded-lg px-2 py-2">
             <div className={cn(
               'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold',

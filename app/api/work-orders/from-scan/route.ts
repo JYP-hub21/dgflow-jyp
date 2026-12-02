@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
+import { productionUserIds, sendPush } from '@/lib/push/server';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasPermission } from '@/lib/auth/role-guard';
@@ -111,6 +112,19 @@ export async function POST(request: NextRequest) {
   if (itemError) {
     await supabase.from('dgflow_work_orders').delete().eq('id', workOrder.id);
     return NextResponse.json({ error: itemError.message }, { status: 500 });
+  }
+
+  // 생산관리부 · 생산부에 알림(오창공장에서 만드는 의뢰서만) — 메뉴의 '신규 N' 과 같은 일을 화면을 켜 두지 않아도. 응답을 보낸 뒤에 보낸다
+  if (site.production_site !== 'outsource') {
+    after(async () => {
+      const ids = (await productionUserIds(supabase).catch(() => [])).filter(id => id !== user.id);
+      const total = payload.items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+      await sendPush(supabase, ids, {
+        title: '새 작업의뢰서가 등록되었습니다',
+        body: [workOrderNumber, payload.site_label?.trim() || payload.customer_label?.trim(), `${total}조`, payload.delivery_date ? `납기 ${payload.delivery_date}` : ''].filter(Boolean).join(' · '),
+        url: `/work-orders/${workOrder.id}`, tag: `wo-${workOrder.id}`,
+      });
+    });
   }
 
   return NextResponse.json({ data: workOrder }, { status: 201 });
