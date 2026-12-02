@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { scanOrderSheet } from '@/lib/parser/order-scan';
 import { compareSizes } from '@/lib/purchase-order/match';
+import { awaitingMore, deriveStage } from '@/lib/purchase-order/stage';
 import { dayDiff, isFutureDate, isTooFarAhead, relativeDayLabel } from '@/lib/production/work-date';
 import { invalidItems } from '@/lib/work-order/revise';
 import { isImportedOrder } from '@/lib/production/produced-quantity';
@@ -144,4 +145,32 @@ describe('위치 열 — 층을 한글로 적은 타입 · 층 칸 (2026-11-27 �
     expect(items).toHaveLength(313);
     expect(items.filter(r => !r.location_type || !r.location_floor)).toHaveLength(0);
   }, 30000);
+});
+
+describe("발주서 '완료' — 작업의뢰서 등록 마감 (2026-12-02 사용자 \"여러 작업의뢰서 나올 건데\")", () => {
+  const now = new Date('2026-12-02T03:00:00Z');
+  const made = (linked_at: string) => ({ work_order_id: 'w1', total: 10, produced: 10, manual: true, linked_at });
+  it('변환기를 안 쓴 건은 다 만들어도 마감 전에는 생산 중 — 추가 작업의뢰서 대기', () => {
+    const pk = [made('2026-12-01T00:00:00Z')];
+    expect(deriveStage('checked', pk, { now })).toBe('producing');
+    expect(awaitingMore(pk, { now })).toBe(true);
+  });
+  it('마감하면 완료', () => {
+    const pk = [made('2026-12-01T00:00:00Z')];
+    expect(deriveStage('checked', pk, { closed: true, now })).toBe('done');
+    expect(awaitingMore(pk, { closed: true, now })).toBe(false);
+  });
+  it('마감하지 않아도 마지막 연결 뒤 14일이 지나면 완료', () => {
+    expect(deriveStage('checked', [made('2026-11-10T00:00:00Z')], { now })).toBe('done');
+  });
+  it('마감한 뒤 새 작업의뢰서를 붙이면 다시 생산 중', () => {
+    const pk = [made('2026-11-20T00:00:00Z'), { work_order_id: 'w2', total: 5, produced: 0, manual: true, linked_at: '2026-12-02T00:00:00Z' }];
+    expect(deriveStage('checked', pk, { closed: true, now })).toBe('producing');
+    expect(awaitingMore(pk, { closed: true, now })).toBe(false);
+  });
+  it('변환기로 만든 포장(몇 장인지 아는 건)은 예전처럼 다 붙고 다 만들면 완료', () => {
+    const pk = [{ work_order_id: 'w1', total: 10, produced: 10, manual: false, linked_at: '2026-12-01T00:00:00Z' }];
+    expect(deriveStage('erp_ready', pk, { now })).toBe('done');
+    expect(deriveStage('erp_ready', [...pk, { work_order_id: null, manual: false }], { now })).toBe('linking');
+  });
 });

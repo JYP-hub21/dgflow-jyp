@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { buttonVariants } from '@/components/ui/button';
 import PageHeader from '@/components/layout/PageHeader';
 import { StageBadge, StageSteps } from '@/components/purchase-order/StageBadge';
-import { FileDownload, PackageRow, PoActions } from '@/components/purchase-order/PoControls';
+import { CloseWorkOrders, FileDownload, PackageRow, PoActions } from '@/components/purchase-order/PoControls';
 import OrderFilesViewer from '@/components/purchase-order/FilePreview';
 import PickExistingWorkOrder from '@/components/purchase-order/DirectLink';
 import { isManualPackage } from '@/lib/purchase-order/manual';
@@ -30,6 +30,8 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>) => string> = {
   unlinked: d => `작업의뢰서 ${d.work_order_number ?? ''} 연결을 해제했습니다 (${d.package})`,
   cancelled: () => '접수를 취소했습니다',
   edited: () => '내용을 수정했습니다',
+  wo_closed: () => '작업의뢰서 등록을 마감했습니다 (추가 작업의뢰서 없음)',
+  wo_reopened: () => '작업의뢰서 등록 마감을 풀었습니다',
   package_removed: d => `ERP 포장을 삭제했습니다 — ${d.package ?? ''}${d.sheet_name ? ` (${d.sheet_name})` : ''}`,
   purged: d => `저장 공간 정리로 파일을 삭제했습니다${Array.isArray(d.files) && d.files.length ? ` — ${d.files.join(', ')}` : ''}`,
 };
@@ -173,6 +175,10 @@ export default async function PurchaseOrderDetailPage({ params }: { params: Prom
                 ))}
               </div>
             ))}
+            {/* 변환기를 안 쓴 건은 의뢰서가 몇 장 나올지 몰라, 담당자가 '등록 끝' 을 눌러야(또는 14일 뒤) 완료가 된다 (2026-12-02) */}
+            {po.packages.length > 0 && po.packages.every(isManualPackage) && !cancelled && (
+              <CloseWorkOrders poId={po.id} closed={po.wo_closed} awaiting={po.awaiting_more} canClose={processor} />
+            )}
             {/* 완료된 건에도 둔다 — 한 발주서에서 작업의뢰서가 더 나오면 이어 붙인다 (2026-12-02) */}
             {canLink && !cancelled && <PickExistingWorkOrder poId={po.id} />}
           </CardContent>

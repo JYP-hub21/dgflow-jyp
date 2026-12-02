@@ -122,6 +122,55 @@ export function PoActions({ poId, meId, assigneeId, canProcess, canCancel, assig
   );
 }
 
+/**
+ * '작업의뢰서 등록 끝' — 한 발주서에서 작업의뢰서가 여러 장 나오는데, 변환기를 안 쓴 건은 몇 장이 더 올지 시스템이 모른다.
+ * 담당자가 "더 없다" 고 눌러야 완료가 된다(안 눌러도 마지막 의뢰서를 붙이고 14일 뒤에는 완료로 본다). lib/purchase-order/stage.ts
+ */
+export function CloseWorkOrders({ poId, closed, awaiting, canClose }: {
+  poId: string; closed: boolean;
+  /** 붙은 의뢰서를 다 만들어, 닫기만 하면 완료가 되는 상태 */
+  awaiting: boolean;
+  canClose: boolean;
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  async function set(value: boolean) {
+    setBusy(true);
+    try {
+      await post(`/api/purchase-orders/${poId}`, { work_orders_closed: value }, 'PATCH');
+      toast.success(value ? '작업의뢰서 등록을 마감했습니다.' : '마감을 풀었습니다. 작업의뢰서를 더 연결할 수 있습니다.');
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '처리하지 못했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (closed) {
+    return (
+      <p className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3.5 py-2.5 text-sm text-muted-foreground">
+        <CheckCheck className="h-4 w-4 text-success" />작업의뢰서 등록 마감 — 이 발주서의 작업의뢰서는 모두 등록되었습니다.
+        {canClose && <button type="button" disabled={busy} onClick={() => set(false)} className="font-medium text-brand-800 hover:underline">마감 해제</button>}
+      </p>
+    );
+  }
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-3 rounded-lg px-3.5 py-3 text-sm ${awaiting ? 'border border-warning/50 bg-warning-50' : 'bg-muted/50'}`}>
+      <p className="min-w-0 break-keep">
+        {awaiting
+          ? <><b className="text-amber-900">연결된 작업의뢰서는 모두 생산했습니다.</b> 이 발주서에서 나올 작업의뢰서가 더 없으면 등록을 마감하세요 — 마감해야 '완료' 로 표시됩니다.</>
+          : <>이 발주서에서 작업의뢰서가 더 나오면 같은 발주서를 선택해 계속 등록하세요. 모두 등록했으면 마감합니다.</>}
+        <span className="mt-0.5 block text-xs text-muted-foreground">마감하지 않아도 마지막 작업의뢰서를 연결하고 14일이 지나면 완료로 표시됩니다.</span>
+      </p>
+      {canClose && (
+        <Button variant={awaiting ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => set(true)}>
+          {busy ? <Loader2 className="animate-spin" /> : <CheckCheck />}작업의뢰서 등록 마감
+        </Button>
+      )}
+    </div>
+  );
+}
+
 interface PackageView {
   id: string;
   sheet_name?: string | null;

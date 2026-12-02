@@ -100,6 +100,7 @@ export default async function PurchaseOrdersPage({ searchParams }: { searchParam
               {p.intake_number} · {p.creator_name} → {p.assignee_name ?? '-'}
             </p>
             <StageSteps stage={p.derived} compact />
+            {p.awaiting_more && <p className="mt-1 text-xs font-medium text-amber-900">생산 완료 · 추가 작업의뢰서 대기</p>}
             {p.sites.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">{p.sites.map((s, i) => <SiteBadge key={i} value={s} />)}</div>
             )}
@@ -147,6 +148,7 @@ export default async function PurchaseOrdersPage({ searchParams }: { searchParam
                     {p.packages_total > 0 && (
                       <p className="mt-1 text-xs text-muted-foreground">작업의뢰서 {p.packages_linked}/{p.packages_total}</p>
                     )}
+                    {p.awaiting_more && <p className="mt-0.5 text-xs font-medium text-amber-900">생산 완료 · 추가 작업의뢰서 대기</p>}
                     {/* 어디서 만드는지 — 오창공장 · 외주 업체 */}
                     {p.sites.length > 0 && (
                       <div className="mt-1 flex flex-wrap gap-1">{p.sites.map((s, i) => <SiteBadge key={i} value={s} />)}</div>
