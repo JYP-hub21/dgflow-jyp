@@ -83,6 +83,7 @@ function ProductsTab() {
   const supabase = createClient();
   const [items, setItems] = useState<Product[]>([]);
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
+  const [saving, setSaving] = useState(false);
   const { search, setSearch, page, setPage, paged, filtered, totalPages } = useFilteredPagination(items,
     (p, q) => p.display_name.toLowerCase().includes(q) || p.product_code.toLowerCase().includes(q) || p.erp_name.toLowerCase().includes(q)
   );
@@ -94,7 +95,13 @@ function ProductsTab() {
   }
 
   // 저장 · 삭제가 DB 에서 거절돼도(제품코드 중복 등) 창이 닫히고 아무 말이 없었다 — 결과를 보고 알린다 (2026-11-10 점검)
+  // 저장 버튼을 빠르게 두 번 누르면 같은 줄이 두 번 들어갔다 — 저장하는 동안 잠근다 (2026-11-16 점검 P20)
   async function handleSave() {
+    if (!editing || saving) return;
+    setSaving(true);
+    try { await save(); } finally { setSaving(false); }
+  }
+  async function save() {
     if (!editing) return;
     const res = editing.id
       ? await supabase.from('dgflow_products').update(editing).eq('id', editing.id).select('id')
@@ -138,7 +145,7 @@ function ProductsTab() {
             <div><Label className="mb-1.5 text-[13px] font-semibold">가스</Label><Input value={editing.gas || ''} onChange={e => setEditing({ ...editing, gas: e.target.value })} /></div>
             <div><Label className="mb-1.5 text-[13px] font-semibold">내판유리</Label><Input value={editing.inner_glass || ''} onChange={e => setEditing({ ...editing, inner_glass: e.target.value })} /></div>
             <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
-              <Button onClick={handleSave}><Save />{editing.id ? '수정' : '저장'}</Button>
+              <Button onClick={handleSave} disabled={saving}><Save />{saving ? '저장 중…' : editing.id ? '수정' : '저장'}</Button>
               <Button variant="outline" onClick={() => setEditing(null)}><X />취소</Button>
             </div>
           </div>
@@ -189,6 +196,7 @@ function CustomersTab() {
   const supabase = createClient();
   const [items, setItems] = useState<Customer[]>([]);
   const [editing, setEditing] = useState<Partial<Customer> | null>(null);
+  const [saving, setSaving] = useState(false);
   const { search, setSearch, page, setPage, paged, filtered, totalPages } = useFilteredPagination(items,
     (c, q) => c.name.toLowerCase().includes(q) || (c.short_name || '').toLowerCase().includes(q)
   );
@@ -199,7 +207,13 @@ function CustomersTab() {
     setItems(data || []);
   }
 
+  // 저장 버튼을 빠르게 두 번 누르면 같은 줄이 두 번 들어갔다 — 저장하는 동안 잠근다 (2026-11-16 점검 P20)
   async function handleSave() {
+    if (!editing || saving) return;
+    setSaving(true);
+    try { await save(); } finally { setSaving(false); }
+  }
+  async function save() {
     if (!editing) return;
     const res = editing.id
       ? await supabase.from('dgflow_customers').update(editing).eq('id', editing.id).select('id')
@@ -242,7 +256,7 @@ function CustomersTab() {
             <div><Label className="mb-1.5 text-[13px] font-semibold">약칭</Label><Input value={editing.short_name || ''} onChange={e => setEditing({ ...editing, short_name: e.target.value })} /></div>
             <div><Label className="mb-1.5 text-[13px] font-semibold">연락처</Label><Input value={editing.contact_info || ''} onChange={e => setEditing({ ...editing, contact_info: e.target.value })} /></div>
             <div className="flex gap-2 sm:col-span-3">
-              <Button onClick={handleSave}><Save />{editing.id ? '수정' : '저장'}</Button>
+              <Button onClick={handleSave} disabled={saving}><Save />{saving ? '저장 중…' : editing.id ? '수정' : '저장'}</Button>
               <Button variant="outline" onClick={() => setEditing(null)}><X />취소</Button>
             </div>
           </div>
@@ -284,6 +298,7 @@ function SitesTab() {
   const [items, setItems] = useState<(Site & { customer?: { name: string } })[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [editing, setEditing] = useState<Partial<Site> | null>(null);
+  const [saving, setSaving] = useState(false);
   const { search, setSearch, page, setPage, paged, filtered, totalPages } = useFilteredPagination(items,
     (s, q) => s.site_name.toLowerCase().includes(q) || (s.customer as { name: string })?.name?.toLowerCase()?.includes(q) || (s.region_sido || '').toLowerCase().includes(q)
   );
@@ -296,7 +311,13 @@ function SitesTab() {
     setCustomers((custs || []) as Customer[]);
   }
 
+  // 저장 버튼을 빠르게 두 번 누르면 같은 줄이 두 번 들어갔다 — 저장하는 동안 잠근다 (2026-11-16 점검 P20)
   async function handleSave() {
+    if (!editing || saving) return;
+    setSaving(true);
+    try { await save(); } finally { setSaving(false); }
+  }
+  async function save() {
     if (!editing) return;
     // 목록은 거래처 이름(customer)을 붙여 읽는다 — 그 칸까지 보내면 표에 없는 열이라 DB 가 거절하고
     // 오류도 안 보여 "수정했는데 그대로" 가 됐다 (2026-11-10 전체 점검)
@@ -347,7 +368,7 @@ function SitesTab() {
             <div><Label className="mb-1.5 text-[13px] font-semibold">시/도</Label><Input value={editing.region_sido || ''} onChange={e => setEditing({ ...editing, region_sido: e.target.value })} /></div>
             <div><Label className="mb-1.5 text-[13px] font-semibold">시/군/구</Label><Input value={editing.region_sigungu || ''} onChange={e => setEditing({ ...editing, region_sigungu: e.target.value })} /></div>
             <div className="flex items-end gap-2">
-              <Button onClick={handleSave}><Save />{editing.id ? '수정' : '저장'}</Button>
+              <Button onClick={handleSave} disabled={saving}><Save />{saving ? '저장 중…' : editing.id ? '수정' : '저장'}</Button>
               <Button variant="outline" onClick={() => setEditing(null)}><X />취소</Button>
             </div>
           </div>
@@ -390,6 +411,7 @@ function RawGlassTab() {
   const supabase = createClient();
   const [items, setItems] = useState<RawGlass[]>([]);
   const [editing, setEditing] = useState<Partial<RawGlass> | null>(null);
+  const [saving, setSaving] = useState(false);
   const { search, setSearch, page, setPage, paged, filtered, totalPages } = useFilteredPagination(items,
     (g, q) => g.glass_type.toLowerCase().includes(q)
   );
@@ -400,7 +422,13 @@ function RawGlassTab() {
     setItems(data || []);
   }
 
+  // 저장 버튼을 빠르게 두 번 누르면 같은 줄이 두 번 들어갔다 — 저장하는 동안 잠근다 (2026-11-16 점검 P20)
   async function handleSave() {
+    if (!editing || saving) return;
+    setSaving(true);
+    try { await save(); } finally { setSaving(false); }
+  }
+  async function save() {
     if (!editing) return;
     const { area_m2, ...rest } = editing as RawGlass;
     const res = editing.id
@@ -440,7 +468,7 @@ function RawGlassTab() {
             <div><Label className="mb-1.5 text-[13px] font-semibold">가로(mm)</Label><Input type="number" value={editing.width_mm || ''} onChange={e => setEditing({ ...editing, width_mm: Number(e.target.value) })} /></div>
             <div><Label className="mb-1.5 text-[13px] font-semibold">세로(mm)</Label><Input type="number" value={editing.height_mm || ''} onChange={e => setEditing({ ...editing, height_mm: Number(e.target.value) })} /></div>
             <div className="flex items-end gap-2">
-              <Button onClick={handleSave}><Save />{editing.id ? '수정' : '저장'}</Button>
+              <Button onClick={handleSave} disabled={saving}><Save />{saving ? '저장 중…' : editing.id ? '수정' : '저장'}</Button>
               <Button variant="outline" onClick={() => setEditing(null)}><X />취소</Button>
             </div>
           </div>
