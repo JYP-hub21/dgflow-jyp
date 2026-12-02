@@ -2,7 +2,6 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import webpush from 'web-push';
 import { hasPermission } from '@/lib/auth/role-guard';
 import { deptOf } from '@/lib/departments';
-import { isMissingTable } from '@/lib/production/bokcheung-store';
 
 /**
  * 폰 · PC 알림(web push) — 서버 전용.
@@ -36,8 +35,9 @@ export interface PushMessage {
 /** 표가 있고 키가 있나 — 화면이 '알림 받기' 버튼을 보일지 정한다 */
 export async function pushAvailable(supabase: SupabaseClient): Promise<boolean> {
   if (!pushConfigured()) return false;
-  const { error } = await supabase.from(PUSH_TABLE).select('id', { count: 'exact', head: true });
-  return !error || !isMissingTable(error);
+  // 머리만 묻는 요청(head)은 표가 없어도 오류 내용이 비어 와서 '있다' 로 잘못 읽혔다 — 한 줄을 실제로 읽어 본다 (2026-12-02 운영에서 발견)
+  const { error } = await supabase.from(PUSH_TABLE).select('id').limit(1);
+  return !error;
 }
 
 /** 그 사람들의 모든 기기로 보낸다. 기기가 구독을 끊었으면(404 · 410) 그 줄을 지운다 */
