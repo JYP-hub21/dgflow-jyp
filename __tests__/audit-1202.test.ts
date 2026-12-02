@@ -4,6 +4,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as XLSX from 'xlsx';
+import fs from 'fs';
+import path from 'path';
 import { scanOrderSheet } from '@/lib/parser/order-scan';
 import { compareSizes } from '@/lib/purchase-order/match';
 import { dayDiff, isFutureDate, isTooFarAhead, relativeDayLabel } from '@/lib/production/work-date';
@@ -113,4 +115,33 @@ describe('작업의뢰서 품목 검사 (점검 P17 · P7)', () => {
     expect(isImportedOrder('MES 생산실적으로 등록')).toBe(false);
     expect(isImportedOrder(null)).toBe(false);
   });
+});
+
+describe('위치 열 — 층을 한글로 적은 타입 · 층 칸 (2026-11-27 회의, 업무지원부)', () => {
+  const HEAD2 = ['위치', '품명', '두께', '가로', '세로', '수량', '평수', '', '비고'];
+  it('"84A 36~최상층" 에서 타입과 층을 읽는다', () => {
+    const s = scanOrderSheet(sheet([
+      HEAD2,
+      ['1동 1호', '5GN+12Ar+5DURA MAX', 22, 305, 950, 28, null, null, '드레스룸'],
+      ['84A 36~최상층', null, 22, 705, 1820, 14, null, null, '발코니1'],
+    ]));
+    const items = s.rows.filter(r => r.kind === 'item');
+    expect(items).toHaveLength(2);
+    for (const r of items) expect(r).toMatchObject({ location_dong: '1동', location_line: '1호', location_type: '84A', location_floor: '36~최상층' });
+  });
+  it('예전 표기 "84A 31~35F" 는 그대로 읽는다', () => {
+    const s = scanOrderSheet(sheet([
+      HEAD2,
+      ['3동 1호', '5GN+12Ar+5DURA MAX', 22, 305, 950, 28, null, null, '드레스룸'],
+      ['84A 31~35F', null, 22, 705, 1820, 14, null, null, '발코니1'],
+    ]));
+    expect(s.rows.filter(r => r.kind === 'item')[0]).toMatchObject({ location_type: '84A', location_floor: '31~35F' });
+  });
+  const REAL = path.join(process.cwd(), '..', '엑셀참고자료', '발주서(우미건설-남원주 역세권1차).xlsx');
+  it.skipIf(!fs.existsSync(REAL))('실물 남원주 8차 — 313행 모두 타입 · 층이 채워진다', () => {
+    const s = scanOrderSheet(XLSX.readFile(REAL).Sheets['8차']);
+    const items = s.rows.filter(r => r.kind === 'item');
+    expect(items).toHaveLength(313);
+    expect(items.filter(r => !r.location_type || !r.location_floor)).toHaveLength(0);
+  }, 30000);
 });

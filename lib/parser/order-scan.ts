@@ -156,8 +156,13 @@ const HEADER_SCAN_ROWS = 25;
  * 1: 동  2: 층(없을 수 있음)  3: 호(쉼표로 여럿)
  */
 const DONG_HO_RE = /(\d+)\s*동\s*(?:(\d+\s*~\s*\d+|\d+)\s*층\s*)?(\d+(?:\s*,\s*\d+)*)\s*호/;
-/** "84A 31~35F" */
-const TYPE_FLOOR_RE = /^(\S+)\s+(\d+\s*~\s*\d+\s*F|\d+\s*F)$/;
+/**
+ * "84A 31~35F" — 타입과 층이 한 칸에.
+ * 층을 한글로 적은 꼴("84A 36~최상층" · "84A 1~5층" · "59B 최상층")도 읽는다 — 남원주 8차는 층이 "36~최상층" 이라 313행 모두
+ * 동 · 호만 읽히고 타입 · 층이 비었다 (2026-11-27 회의, 업무지원부 "A열에 동호수와 타입이 같이 적혀 있는데 두 개를 한 번에 못 읽는다").
+ * 한글 층은 앞 글자가 타입 꼴(84A · 59B)일 때만 받는다 — "거실 3층" 같은 비고를 타입으로 읽지 않게.
+ */
+const TYPE_FLOOR_RE = /^(?:(\S+)\s+(\d+\s*~\s*\d+\s*F|\d+\s*F)|(\d{2,3}[A-Za-z]{1,2}\d?)\s+(\d+\s*F?\s*~\s*최상층?|\d+\s*~\s*\d+\s*층|\d+\s*층|최상층))$/;
 /**
  * 층과 타입이 **따로 한 줄씩** 적힌 양식 (흥화: `102동 1,3호` / `1F~9F` / `84A`).
  * 오탐을 막으려고 위치 열 안에서만 찾는다 — 계룡은 오른쪽 보조표에 `55B` 같은 타입이 따로 있다.
@@ -945,8 +950,8 @@ function assembleLocations(
     let headerOpen = true;
     for (let j = i; j <= end; j++) {
       const f = found[j];
-      if (!type && f.typeFloor) type = f.typeFloor[1];
-      if (!floor && f.typeFloor) floor = f.typeFloor[2].replace(/\s+/g, '');
+      if (!type && f.typeFloor) type = f.typeFloor[1] ?? f.typeFloor[3];
+      if (!floor && f.typeFloor) floor = (f.typeFloor[2] ?? f.typeFloor[4]).replace(/\s+/g, '');
       if (!floor && f.floorOnly) floor = f.floorOnly;
       if (!type && f.typeOnly) type = f.typeOnly;
       // 위치 머리는 동·호 칸부터 **이어지는** 위치 칸까지만 — 빈 칸이 나오면 닫는다.

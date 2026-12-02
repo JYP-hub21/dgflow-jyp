@@ -3,7 +3,7 @@ import PageHeader from '@/components/layout/PageHeader';
 import PurchaseOrderForm from '@/components/purchase-order/PurchaseOrderForm';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { createServiceRoleClient } from '@/lib/supabase/server';
-import { listAssignees } from '@/lib/purchase-order/server';
+import { defaultAssigneeId, listAssignees } from '@/lib/purchase-order/server';
 
 export default function Page() {
   return (
@@ -22,6 +22,8 @@ async function NewPurchaseOrderPage() {
     supabase.from('dgflow_sites').select('site_name').order('site_name'),
   ]);
 
+  const defaultAssignee = await defaultAssigneeId(supabase, assignees, user.id);
+
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <PageHeader
@@ -32,6 +34,7 @@ async function NewPurchaseOrderPage() {
       <PurchaseOrderForm
         meId={user.id}
         assignees={assignees}
+        defaultAssigneeId={defaultAssignee}
         customers={(customers ?? []).map(c => c.name)}
         sites={(sites ?? []).map(s => s.site_name)}
       />
