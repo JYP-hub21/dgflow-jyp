@@ -9,14 +9,40 @@ type Supabase = Awaited<ReturnType<typeof createServerSupabaseClient>>;
  * 기록을 고치거나 지울 수 있게 되면서 "기존 값 + 이번 수량" 으로 더해 가는 방식은
  * 한 번만 어긋나도 영영 틀린 채 남는다. 기록이 원본이고 완료 수량은 그 합일 뿐이다.
  */
-export async function syncProducedQuantity(supabase: Supabase, itemId: string): Promise<number> {
+export async function syncProducedQuantity(supabase: Supabase, itemId: string, baseline = 0): Promise<number> {
   const { data } = await supabase
     .from('dgflow_production_logs')
     .select('quantity_completed')
     .eq('work_order_item_id', itemId);
-  const total = (data || []).reduce((s, l) => s + l.quantity_completed, 0);
+  const total = baseline + (data || []).reduce((s, l) => s + l.quantity_completed, 0);
   await supabase.from('dgflow_work_order_items').update({ produced_quantity: total }).eq('id', itemId);
   return total;
+}
+
+/** '지난 작업의뢰서 가져오기' 로 넣은 의뢰서인가 — 메모에 남긴 글자로 안다 (app/api/work-orders/import) */
+export function isImportedOrder(notes: string | null | undefined): boolean {
+  return !!notes && notes.includes('지난 작업의뢰서 가져오기');
+}
+
+/**
+ * 생산 기록 없이 수량만 있는 몫 — '지난 작업의뢰서 가져오기' 에서 "출고만큼 생산" 으로 넣은 품목.
+ *
+ * 그런 품목(예: 30/40)에 생산을 처음 넣으면 완료 수량이 기록의 합(5)으로 덮여 30조가 사라졌다 (2026-11-16 점검 P7).
+ * 기록을 바꾸기 **전에** 이 값을 읽어 두었다가 syncProducedQuantity 의 baseline 으로 넘기면 30 + 5 = 35 가 된다.
+ * 가져온 의뢰서가 아니면 늘 0 — 기록이 원본이라는 원칙은 그대로다.
+ */
+export async function producedBaseline(supabase: Supabase, itemId: string): Promise<number> {
+  const [{ data: item }, { data: logs }] = await Promise.all([
+    supabase.from('dgflow_work_order_items')
+      .select('produced_quantity, work_order:dgflow_work_orders(notes)').eq('id', itemId).single(),
+    supabase.from('dgflow_production_logs').select('quantity_completed').eq('work_order_item_id', itemId),
+  ]);
+  if (!item) return 0;
+  const order = item.work_order as unknown as { notes: string | null } | { notes: string | null }[] | null;
+  const notes = Array.isArray(order) ? order[0]?.notes : order?.notes;
+  if (!isImportedOrder(notes)) return 0;
+  const logged = (logs || []).reduce((s, l) => s + l.quantity_completed, 0);
+  return Math.max(0, (item.produced_quantity ?? 0) - logged);
 }
 
 /**

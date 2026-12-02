@@ -2,6 +2,7 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasPermission } from '@/lib/auth/role-guard';
 import { PO_BUCKET } from '@/lib/purchase-order/chunks';
+import { isManualPackage } from '@/lib/purchase-order/manual';
 import { logEvent } from '@/lib/purchase-order/server';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -116,5 +117,56 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/purchas
   if (firstCheck) await logEvent(supabase, id, user.id, 'checked');
   await logEvent(supabase, id, user.id, 'erp_saved', { sheet_name: sheetName, packages: packages.length });
 
+  return NextResponse.json({ success: true });
+}
+
+/**
+ * 잘못 저장한 ERP 포장 지우기 — ?package_id= (2026-11-16 점검 P9).
+ *
+ * 시트 이름을 바꿔 다시 저장하면 옛 포장이 남아 발주 건이 '작업의뢰서 수신 중' 에 머물렀는데 지울 길이 없었다.
+ * 작업의뢰서가 붙은 포장은 지우지 않는다(먼저 연결을 해제한다). 그 차수의 포장이 하나도 안 남으면 그 차수의 ERP · 규격정리 파일도 지우고,
+ * 발주 건에 ERP 포장이 하나도 안 남으면 단계를 '확인함' 으로 되돌린다. 지목된 담당자 본인 · 관리자만.
+ */
+export async function DELETE(request: NextRequest, ctx: RouteContext<'/api/purchase-orders/[id]/erp'>) {
+  const user = await getCurrentUser();
+  if (!user) return bad('Unauthorized', 401);
+  if (!hasPermission(user, 'order:process') || !hasPermission(user, 'erp:generate')) {
+    return bad('발주서를 처리할 권한이 없습니다.', 403);
+  }
+  const { id } = await ctx.params;
+  const packageId = request.nextUrl.searchParams.get('package_id');
+  if (!packageId) return bad('지울 포장을 지정하세요.');
+
+  const supabase = createServiceRoleClient();
+  const { data: po } = await supabase.from('dgflow_purchase_orders').select('id, stage, assignee_id').eq('id', id).maybeSingle();
+  if (!po) return bad('발주 건을 찾을 수 없습니다.', 404);
+  if (user.role !== 'master' && po.assignee_id && po.assignee_id !== user.id) return bad('지목된 담당자만 이 발주서를 처리할 수 있습니다.', 403);
+
+  const { data: pkg } = await supabase.from('dgflow_purchase_order_packages')
+    .select('id, sheet_name, label, work_order_id').eq('id', packageId).eq('purchase_order_id', id).maybeSingle();
+  if (!pkg) return bad('포장을 찾을 수 없습니다.', 404);
+  if (pkg.work_order_id) return bad('작업의뢰서가 연결된 포장입니다. 연결을 먼저 해제하세요.', 409);
+  if (isManualPackage(pkg)) return bad('직접 연결한 작업의뢰서는 연결 해제로 지웁니다.');
+
+  const { error } = await supabase.from('dgflow_purchase_order_packages').delete().eq('id', pkg.id);
+  if (error) return bad(error.message, 500);
+
+  const { data: rest } = await supabase.from('dgflow_purchase_order_packages').select('id, sheet_name').eq('purchase_order_id', id);
+  const erpLeft = (rest ?? []).filter(p => !isManualPackage(p));
+  // 그 차수의 포장이 다 없어졌으면 그 차수의 생성 파일도 함께 — 없는 포장의 ERP 엑셀을 내려받아 ERP 에 넣지 않게
+  if (!erpLeft.some(p => p.sheet_name === pkg.sheet_name)) {
+    const { data: files } = await supabase.from('dgflow_purchase_order_files').select('id, storage_prefix, chunk_count')
+      .eq('purchase_order_id', id).eq('sheet_name', pkg.sheet_name).in('kind', ['erp', 'spec']);
+    for (const f of files ?? []) {
+      const paths = Array.from({ length: f.chunk_count }, (_, i) => `${f.storage_prefix}/${String(i).padStart(4, '0')}`);
+      await supabase.storage.from(PO_BUCKET).remove(paths);
+    }
+    if (files?.length) await supabase.from('dgflow_purchase_order_files').delete().in('id', files.map(f => f.id));
+  }
+  if (erpLeft.length === 0 && po.stage === 'erp_ready') {
+    await supabase.from('dgflow_purchase_orders')
+      .update({ stage: 'checked', erp_saved_at: null, updated_at: new Date().toISOString() }).eq('id', id).eq('stage', 'erp_ready');
+  }
+  await logEvent(supabase, id, user.id, 'package_removed', { package: pkg.label, sheet_name: pkg.sheet_name });
   return NextResponse.json({ success: true });
 }

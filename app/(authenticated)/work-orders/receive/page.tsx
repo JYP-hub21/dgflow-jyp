@@ -588,6 +588,23 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
   }
 
   async function handleSave() {
+    // 규격 · 수량 가운데 하나라도 빈 행은 말없이 빠져 14행을 넣고 13행이 저장됐고, 음수 수량도 그대로 들어갔다 (2026-11-16 점검 P17).
+    // 저장하기 전에 그 행을 짚어 알린다 — 채우거나 행을 지워야 저장된다
+    const at = (list: number[]) => list.slice(0, 8).map(i => `${i + 1}번째`).join(' · ') + (list.length > 8 ? ` 외 ${list.length - 8}행` : '');
+    const focusRow = (i: number) => document.querySelector<HTMLInputElement>(`[data-row="${i}"][data-cell="q"]`)?.focus();
+    const incomplete = rows.flatMap((r, i) => (hasContent(r) && !(r.width_mm && r.height_mm && r.quantity) ? [i] : []));
+    if (incomplete.length > 0) {
+      toast.error(`${at(incomplete)} 행의 규격 또는 수량이 비어 있습니다. 채우거나 그 행을 삭제한 뒤 저장하세요.`, { duration: 12000 });
+      focusRow(incomplete[0]);
+      return;
+    }
+    const wrong = rows.flatMap((r, i) => (r.width_mm && r.height_mm && r.quantity
+      && (!(Number(r.width_mm) > 0) || !(Number(r.height_mm) > 0) || !Number.isInteger(Number(r.quantity)) || Number(r.quantity) <= 0) ? [i] : []));
+    if (wrong.length > 0) {
+      toast.error(`${at(wrong)} 행의 값이 올바르지 않습니다. 규격은 0보다 큰 수, 수량은 1 이상의 정수로 입력하세요.`, { duration: 12000 });
+      focusRow(wrong[0]);
+      return;
+    }
     // 검산이 빨간데도 그냥 저장되던 것 — 어긋난 곳을 보여 주고 확인을 받는다 (2026-11-10 점검, lib/work-order/verify.ts)
     const mismatch = check ? mismatchLines(check) : [];
     if (mismatch.length > 0 && !window.confirm(

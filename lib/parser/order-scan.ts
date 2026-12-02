@@ -168,18 +168,35 @@ const TYPE_ONLY_RE = /^\d{2,3}[A-Z]{1,2}\d?$/;
 const text = (v: unknown) => String(v ?? '').trim();
 const squash = (v: unknown) => text(v).replace(/\s+/g, '');
 
+/**
+ * 칸의 값을 숫자로 — 사람이 글자로 적은 숫자("1,200" · "1200mm" · "2조")도 읽는다. 숫자가 아니면 null.
+ *
+ * 예전에는 Number() 만 써서 가로 · 세로가 "1,200" 이면 그 행이 말없이 빠지고, 수량이 "2조" 면 1조가 됐다 (2026-11-16 점검 P8).
+ * 쉼표는 천 단위 자리(1,200 · 12,000)일 때만, 뒤에 붙는 글자는 단위(mm · 조 · 장 · 매 · 개 · EA · SET)일 때만 받아 준다 —
+ * "5~15층" · "84A" 같은 글자를 숫자로 읽지 않게.
+ */
+function looseNumber(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  if (s === '') return null;
+  const direct = Number(s);
+  if (!isNaN(direct)) return direct;
+  const m = s.replace(/\s+/g, '').match(/^(-?\d{1,3}(?:,\d{3})+|-?\d+)(\.\d+)?(?:mm|㎜|조|장|매|개|ea|set)?$/i);
+  return m ? Number(m[1].replace(/,/g, '') + (m[2] ?? '')) : null;
+}
+
 function num(v: unknown): number {
-  if (v === null || v === undefined || String(v).trim() === '') return 0;
-  const n = Number(v);
-  return isNaN(n) ? 0 : Math.round(n);
+  const n = looseNumber(v);
+  return n === null ? 0 : Math.round(n);
 }
 
 /** 빈 칸(null)과 숫자 0을 구분한다 — 0 은 "이 세대엔 이 품목 없음" 표시다. */
 function numOrNull(v: unknown): number | null {
-  if (v === null || v === undefined || String(v).trim() === '') return null;
-  const n = Number(v);
-  return isNaN(n) ? null : n;
+  return looseNumber(v);
 }
+
+/** 유리 구성처럼 보이는 품명인가 — "5CL+12Ar+5CL" · "24T 로이+16A+투명". 사양 줄("단열간봉/알곤/구조마감")과 가른다 */
+const looksLikeGlass = (s: string) => /\d/.test(s) && s.includes('+');
 
 /**
  * 합계 칸에 적힌 수량을 검산 기준으로 받아들일지 판정한다.
@@ -272,6 +289,9 @@ export function scanOrderSheet(
   let blockIndex = -1;
   let packageIndex = 0;
   let declaredTotal: number | null = null;
+  /** 수량 칸이 비었거나 숫자가 아니어서 1조로 둔 엑셀 행 · 가로 · 세로를 못 읽어 뺀 엑셀 행 — 끝에서 한 번에 알린다 (점검 P8) */
+  const guessedQty: number[] = [];
+  const droppedRows: string[] = [];
 
   // 블록/포장을 만들어 가며 한 번에 훑는다.
   const ensurePackage = (): ScanPackage => {
@@ -338,6 +358,13 @@ export function scanOrderSheet(
     }
 
     if (kind === 'skip') {
+      // 품목처럼 생겼는데(수량이 있고 가로 · 세로 중 한쪽만 읽히거나 둘 다 글자) 빠지는 행 — 말없이 빼지 않고 알린다 (점검 P8)
+      const heightCell = text(pick(row, columns.height_mm));
+      const halfRead = (w > 0) !== (h > 0);
+      const bothText = w <= 0 && h <= 0 && /\d/.test(widthCell) && /\d/.test(heightCell);
+      if (q > 0 && (halfRead || bothText)) {
+        droppedRows.push(`${excelRow}행(가로 "${widthCell || '빈칸'}" · 세로 "${heightCell || '빈칸'}")`);
+      }
       pushRow(rows, excelRow, 'skip', 0);
       continue;
     }
@@ -350,6 +377,14 @@ export function scanOrderSheet(
     }
 
     // ── 품목 행 ──────────────────────────────────────────
+    // '계' 행 없이 품명(유리 구성)이 바뀌면 새 품목 묶음이다 — 예전에는 뒤 행이 첫 품명을 물려받았다 (점검 P8).
+    // 사양 줄("단열간봉/알곤/구조마감")은 유리 구성이 아니라서 지금처럼 앞 묶음의 사양으로 붙는다
+    const open = blockIndex >= 0 ? blocks[blockIndex] : null;
+    if (open && productCell && open.item_rows > 0 && productCell !== open.product_name
+      && looksLikeGlass(productCell) && looksLikeGlass(open.product_name) && !open.spec_note.includes(productCell)) {
+      notes.push(`${excelRow}행에서 품명이 "${productCell}" 로 바뀌었는데 앞 품목의 '계' 행이 없습니다 — 여기부터 다른 품목으로 읽었습니다.`);
+      blockIndex = -1;
+    }
     if (blockIndex < 0) {
       blockIndex = blocks.length;
       blocks.push({
@@ -385,7 +420,10 @@ export function scanOrderSheet(
       ? joinLocation(loc?.header ?? '', remarkText)
       : remarkText;
 
-    if (q <= 0) rowNotes.push('수량을 읽지 못해 1조로 뒀습니다.');
+    if (q <= 0) {
+      rowNotes.push('수량을 읽지 못해 1조로 뒀습니다.');
+      guessedQty.push(excelRow);
+    }
     if (locationSource === 'remark-column' && !verbatim) {
       rowNotes.push('비고 열이 비어 있어 위치를 읽지 못했습니다.');
     }
@@ -417,6 +455,17 @@ export function scanOrderSheet(
     block.actual_quantity += q > 0 ? q : 1;
     block.item_rows += 1;
     ensurePackage().actual_quantity += q > 0 ? q : 1;
+  }
+
+  // 조용히 틀리던 곳을 화면 맨 위 '확인이 필요한 항목' 에 올린다 — 행마다 붙인 메모는 화면에 안 나왔다 (점검 P8)
+  const listRows = (list: (number | string)[], unit = '') => list.slice(0, 12).map(x => `${x}${unit}`).join(', ') + (list.length > 12 ? ` 외 ${list.length - 12}행` : '');
+  if (guessedQty.length > 0) {
+    notes.push(columns.quantity === null
+      ? `수량 열을 찾지 못해 품목 ${guessedQty.length}행을 모두 1조로 뒀습니다. 수량 열을 직접 지정하세요.`
+      : `수량 칸이 비었거나 숫자가 아닌 ${guessedQty.length}행을 1조로 뒀습니다 (엑셀 ${listRows(guessedQty, '행')}). 발주서 수량을 확인하고 표에서 수정하세요.`);
+  }
+  if (droppedRows.length > 0) {
+    notes.push(`가로 · 세로를 숫자로 읽지 못해 ${droppedRows.length}행을 제외했습니다 — ${listRows(droppedRows)}. 발주서의 규격 칸을 확인하세요.`);
   }
 
   // 품명·사양·접두는 블록을 끝까지 읽은 뒤에야 확정된다
@@ -735,7 +784,9 @@ function mapColumns(matrix: unknown[][], header: number): ScanColumns {
 
   // `수량 | 개소 | 합계` 양식 — 수량은 한 개소(층 · 세대)당 장수, 실제 장수는 합계(= 수량 × 개소)다.
   // 수량을 읽으면 장수가 1/2–1/4 로 나온다 (2026-11-10 실물 ERP 대조: 장안 2동 84A 정답 132장, 수량 열로는 34장).
-  const count = findIn(head, /^개소$/) ?? findIn(sub, /^개소$/);
+  // '개소' 대신 세대수 · 층수 · 동수로 적는 양식도 같다 (점검 P8)
+  const COUNT_RE = /^(개소수?|세대수?|층수|동수)$/;
+  const count = findIn(head, COUNT_RE) ?? findIn(sub, COUNT_RE);
   const total = findIn(head, /^합계$/) ?? findIn(sub, /^합계$/);
   if (count !== null && total !== null && columns.quantity !== null && total > columns.quantity) {
     columns.quantity = total;

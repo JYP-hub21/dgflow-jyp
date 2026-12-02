@@ -216,5 +216,8 @@ export function planRevision(existing: ExistingItem[], incoming: RevisionInput[]
 export function invalidItems(items: RevisionInput[] | undefined): string | null {
   if (!items?.length) return '품목이 비어 있습니다.';
   const bad = items.find(i => !i.product_name?.trim() || !i.width_mm || !i.height_mm || !i.quantity);
-  return bad ? '품명 · 규격 · 수량이 비어 있는 행이 있습니다.' : null;
+  if (bad) return '품명 · 규격 · 수량이 비어 있는 행이 있습니다.';
+  // 음수 · 소수 수량이 그대로 저장됐다 (2026-11-16 점검 P17) — 규격은 0보다 큰 수, 수량은 1 이상의 정수만
+  const wrong = items.find(i => !(Number(i.width_mm) > 0) || !(Number(i.height_mm) > 0) || !Number.isInteger(Number(i.quantity)) || Number(i.quantity) <= 0);
+  return wrong ? '규격은 0보다 큰 수, 수량은 1 이상의 정수여야 합니다.' : null;
 }

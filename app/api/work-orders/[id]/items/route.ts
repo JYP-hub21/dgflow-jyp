@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasAnyPermission } from '@/lib/auth/role-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
+import { refreshPackageChecks } from '@/lib/purchase-order/server';
 import { isMesWorkOrder } from '@/lib/production/mes-quantity';
 import { applyMesItems, planMesItems, type MesItemRow } from '@/lib/production/mes-items';
 import { kstToday } from '@/lib/kst-date';
@@ -42,7 +43,9 @@ export async function PATCH(request: NextRequest, ctx: { params: Promise<{ id: s
     return NextResponse.json({ error: '한 번에 500건까지 고칠 수 있습니다.' }, { status: 400 });
   }
   try {
-    return NextResponse.json(await applyMesItems(supabase, id, existing, plan, user.id));
+    const result = await applyMesItems(supabase, id, existing, plan, user.id);
+    await refreshPackageChecks(supabase, id);
+    return NextResponse.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : '품목을 고치지 못했습니다.';
     // 납품 기록 때문에 못 지우는 것은 사용자가 고칠 수 있는 일(400), 나머지는 서버 쪽 문제(500)

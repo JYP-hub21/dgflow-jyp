@@ -16,6 +16,8 @@ export interface SizeQty {
   width_mm: number;
   height_mm: number;
   quantity: number;
+  /** 작업의뢰서 품목의 품명 — 있으면 품명 블록 수를 세어 배수 일치를 그 수까지만 받아 준다 */
+  product_name?: string | null;
 }
 
 export interface SizeDiff {
@@ -61,12 +63,15 @@ export function compareSizes(packageRows: SizeQty[], workOrderItems: SizeQty[]):
   const aTotal = sum(a);
   const bTotal = sum(b);
 
-  // 모든 규격이 같은 배수로 늘어났으면 그 배수로 맞춰 본다
+  // 모든 규격이 같은 배수로 늘어났으면 그 배수로 맞춰 본다.
+  // 다만 배수는 작업의뢰서의 품명 블록 수(外/內 2 · 3복층 3)를 넘을 수 없다 — 예전에는 10조 포장에 100조 의뢰서를 이어도
+  // "품명 블록 10개" 로 초록이 됐다 (2026-11-16 점검 P10). 품명을 안 준 호출은 예전처럼 배수만 본다
+  const blocks = new Set(workOrderItems.map(i => i.product_name?.trim()).filter(Boolean)).size;
   let multiple = 1;
   if (aTotal > 0 && bTotal > aTotal && bTotal % aTotal === 0) {
     const k = bTotal / aTotal;
     const sameKeys = a.size === b.size && [...a.keys()].every(s => b.has(s));
-    if (sameKeys && [...a].every(([s, q]) => b.get(s) === q * k)) multiple = k;
+    if (sameKeys && [...a].every(([s, q]) => b.get(s) === q * k) && (blocks === 0 || k <= blocks)) multiple = k;
   }
 
   const diffs: SizeDiff[] = [];
