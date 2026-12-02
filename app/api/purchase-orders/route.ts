@@ -3,7 +3,8 @@ import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasPermission } from '@/lib/auth/role-guard';
 import { PO_BUCKET } from '@/lib/purchase-order/chunks';
 import { canProcess, logEvent, nextIntakeNumber } from '@/lib/purchase-order/server';
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
+import { sendPush } from '@/lib/push/server';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -78,5 +79,14 @@ export async function POST(request: NextRequest) {
   }
 
   await logEvent(supabase, id, user.id, 'submitted', { assignee_id: assignee.id, files: files.map(f => f.file_name) });
+  // 담당자에게 알림 — 응답을 보낸 뒤에 보낸다(알림이 늦거나 실패해도 접수는 끝났다). 자기가 자기를 지목했으면 안 보낸다
+  if (assignee.id !== user.id) {
+    const where = body.site_name?.trim() || body.customer_name?.trim() || '';
+    after(() => sendPush(supabase, [assignee.id], {
+      title: '새 발주서가 도착했습니다',
+      body: [intakeNumber, where, body.due_date ? `납기 ${body.due_date}` : ''].filter(Boolean).join(' · '),
+      url: `/purchase-orders/${id}`, tag: `po-${id}`,
+    }));
+  }
   return NextResponse.json({ data: { id, intake_number: intakeNumber } }, { status: 201 });
 }

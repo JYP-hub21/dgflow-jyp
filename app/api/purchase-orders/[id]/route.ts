@@ -2,7 +2,8 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getCurrentUser } from '@/lib/auth/get-user';
 import { hasAnyPermission, ORDER_ANY } from '@/lib/auth/role-guard';
 import { canProcess, logEvent } from '@/lib/purchase-order/server';
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
+import { sendPush } from '@/lib/push/server';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
@@ -90,6 +91,17 @@ export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/purcha
       update.checked_by = self ? user.id : null;
     }
     await logEvent(supabase, id, user.id, 'assigned', { from: po.assignee_id, to: next.id, to_name: next.name });
+    // 새 담당자에게 알림 — 자기가 맡은 경우는 빼고, 응답을 보낸 뒤에
+    if (next.id !== user.id) {
+      after(async () => {
+        const { data: row } = await supabase.from('dgflow_purchase_orders').select('intake_number, site_name, customer_name').eq('id', id).maybeSingle();
+        await sendPush(supabase, [next.id as string], {
+          title: '발주서 담당자로 지정되었습니다',
+          body: [row?.intake_number, row?.site_name || row?.customer_name].filter(Boolean).join(' · '),
+          url: `/purchase-orders/${id}`, tag: `po-${id}`,
+        });
+      });
+    }
   }
 
   const edits: Record<string, unknown> = {};
