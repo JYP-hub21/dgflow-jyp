@@ -8,6 +8,9 @@ import { autoPickPo, siteScore } from '@/lib/purchase-order/manual';
 interface PoOption {
   id: string; intake_number: string; site_name: string | null; customer_name: string | null;
   creator_name: string; created_at: string;
+  /** 지금 붙은 작업의뢰서를 다 만든 발주서 — 의뢰서가 더 나오면 여기에 이어 붙인다 */
+  done?: boolean;
+  packages_total?: number; packages_linked?: number;
 }
 
 /**
@@ -54,6 +57,7 @@ export default function PoPicker({ value, onChange, siteHint, customerHint }: {
         {ranked.map(({ o, score }) => (
           <option key={o.id} value={o.id}>
             {score >= 0.5 ? '★ ' : ''}{o.intake_number} · {o.site_name || o.customer_name || '현장명 없음'} · {o.creator_name}
+            {o.packages_linked ? ` · 작업의뢰서 ${o.packages_linked}장 연결됨` : ''}{o.done ? ' (생산 완료)' : ''}
           </option>
         ))}
       </NativeSelect>
@@ -70,6 +74,7 @@ export default function PoPicker({ value, onChange, siteHint, customerHint }: {
       )}
       <p className="text-xs text-muted-foreground">
         공사 담당자가 등록한 발주서로 발행된 작업의뢰서라면 선택하세요. 해당 발주서에 생산 진행률이 표시되고, 생산 화면에 발주서 등록자가 표시됩니다.
+        한 발주서에서 작업의뢰서가 여러 장 나오면 장마다 같은 발주서를 선택하세요 — 모두 그 발주서에 이어집니다.
       </p>
     </div>
   );

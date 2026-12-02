@@ -173,7 +173,8 @@ export default async function PurchaseOrderDetailPage({ params }: { params: Prom
                 ))}
               </div>
             ))}
-            {canLink && !cancelled && po.derived !== 'done' && <PickExistingWorkOrder poId={po.id} />}
+            {/* 완료된 건에도 둔다 — 한 발주서에서 작업의뢰서가 더 나오면 이어 붙인다 (2026-12-02) */}
+            {canLink && !cancelled && <PickExistingWorkOrder poId={po.id} />}
           </CardContent>
         </Card>
       )}
