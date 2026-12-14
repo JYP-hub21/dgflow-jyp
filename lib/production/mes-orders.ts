@@ -233,3 +233,78 @@ export function logArea(item: Pick<MesOrderItem, 'width_mm' | 'height_mm' | 'qua
   if (item.quantity > 0 && item.area_m2 > 0) return Math.round(item.area_m2 / item.quantity * qty * 100) / 100;
   return area(item.width_mm, item.height_mm, qty);
 }
+
+/** 작업의뢰서(작업계획서) 품목 — MES 를 붙일 자리 */
+export interface PlanItemRef {
+  id: string;
+  item_no: number | null;
+  product_name: string;
+  width_mm: number;
+  height_mm: number;
+  remark: string | null;
+}
+
+/** 품명 비교용 — 앞의 제품 두께("22T ")와 띄어쓰기 · 대소문자를 뗀다 */
+const glassKey = (s: string | null | undefined) => (s ?? '').trim().replace(/^\d+(?:\.\d+)?\s*T\s+/i, '').replace(/\s+/g, '').toLowerCase();
+const plainKey = (s: string) => s.replace(/h\/s/g, '');
+const remarkKey = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, '').toLowerCase();
+/** 비고에서 같이 나오는 낱말 수 — "구조마감/6층/ACW-10" 처럼 한쪽이 더 길게 적힌 경우 */
+function sharedWords(a: string | null | undefined, b: string | null | undefined): number {
+  const words = (s: string | null | undefined) => new Set((s ?? '').toLowerCase().split(/[\s/,·()~-]+/).filter(w => w.length >= 2));
+  const wa = words(a), wb = words(b);
+  let n = 0;
+  for (const w of wa) if (wb.has(w)) n++;
+  return n;
+}
+
+/** 같은 규격 후보 가운데 얼마나 그 유리다운가 — 비고(동 · 호) > 품명 > 번호 */
+function closeness(plan: PlanItemRef, mes: Pick<MesOrderItem, 'no' | 'product_name' | 'remark'>): number {
+  let s = 0;
+  const pr = remarkKey(plan.remark), mr = remarkKey(mes.remark);
+  if (pr && mr) s += pr === mr ? 8 : pr.includes(mr) || mr.includes(pr) ? 6 : Math.min(3, sharedWords(plan.remark, mes.remark));
+  const pn = glassKey(plan.product_name), mn = glassKey(mes.product_name);
+  if (pn && mn) s += pn === mn ? 4 : plainKey(pn) === plainKey(mn) ? 3 : pn.includes(mn) || mn.includes(pn) ? 2 : 0;
+  if (plan.item_no != null && plan.item_no === mes.no) s += 1;
+  return s;
+}
+
+/**
+ * MES 품목(NO) → 작업의뢰서 품목 짝짓기 (2026-12-14 김태윤 이사님 "계획과 실적이 2중으로 잡힌다").
+ *
+ * 예전에는 MES NO 와 작업의뢰서 품목 번호가 같다고 보고 번호로 붙였다. 그런데 MES 번호와 ERP 번호가 다른 의뢰서가 있어
+ * (운영 177건 중 25건) 생산 1,547장이 다른 유리에 붙고, 실제 만든 유리는 안 만든 것으로 남았다.
+ * 이제 **가로 · 세로가 같은 품목**에만 붙인다(운영 MES 규격 1,628개 모두 작업계획서에 같은 가로 · 세로가 있었다).
+ * 같은 규격이 여럿이면 비고(동 · 호) · 품명 · 번호 순으로 가장 가까운 것, 되도록 한 품목에 하나씩.
+ * 가로 · 세로가 서로 바뀐 것은 맞는 것이 없을 때만. 규격이 맞는 품목이 없으면 붙이지 않는다(unmatched) — 번호만 보고 붙이지 않는다.
+ */
+export function matchMesItems<T extends PlanItemRef>(
+  plan: T[], mes: Pick<MesOrderItem, 'no' | 'product_name' | 'width_mm' | 'height_mm' | 'remark'>[],
+): { match: Map<number, T>; unmatched: number[] } {
+  type Pair = { m: number; p: number; score: number; gap: number };
+  const pairs: Pair[] = [];
+  mes.forEach((m, mi) => {
+    plan.forEach((p, pi) => {
+      const same = p.width_mm === m.width_mm && p.height_mm === m.height_mm;
+      const swapped = !same && p.width_mm === m.height_mm && p.height_mm === m.width_mm;
+      if (!same && !swapped) return;
+      pairs.push({ m: mi, p: pi, score: (same ? 100 : 50) + closeness(p, m), gap: Math.abs((p.item_no ?? pi + 1) - m.no) });
+    });
+  });
+  pairs.sort((a, b) => b.score - a.score || a.gap - b.gap || a.p - b.p);
+  const match = new Map<number, T>();
+  const usedPlan = new Set<number>();
+  // 1) 한 품목에 하나씩 — 가장 가까운 짝부터
+  for (const x of pairs) {
+    const no = mes[x.m].no;
+    if (match.has(no) || usedPlan.has(x.p)) continue;
+    match.set(no, plan[x.p]);
+    usedPlan.add(x.p);
+  }
+  // 2) 남은 MES 품목 — 같은 규격 품목이 이미 다 짝이 있으면 가장 가까운 것에 같이 붙인다(수량은 붙일 때 의뢰 수량까지만)
+  for (const x of pairs) {
+    const no = mes[x.m].no;
+    if (!match.has(no)) match.set(no, plan[x.p]);
+  }
+  const unmatched = mes.filter(m => !match.has(m.no)).map(m => m.no);
+  return { match, unmatched };
+}

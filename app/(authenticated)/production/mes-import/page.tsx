@@ -24,8 +24,9 @@ import { MES_COMMIT_ENABLED, MAX_FILL_GAP, dailyTotals, groupPieces, groupQty, t
  *  1) MES 생산실적 엑셀을 올린다 — 작업자 스레드에서 읽고, 아직 아무것도 저장하지 않는다
  *  2) 기간을 고른다 (처음엔 파일 전체)
  *  3) 날짜 · 호기 · 주야간별 장수를 본다 — 바코드 번호 사이 빈 장(첫 장 · 끝 장만 찍은 것)을 채운 수도 따로
- *  4) '등록' — 작업의뢰서 · 생산 기록을 만들고 MES 실적 표에 적는다. 일간 · 복층 · 주간 생산일지에 바로 반영된다.
- *     다시 올리면 지난번에 올린 내용과 견주어 새로 생긴 생산만 붙인다 — 화면에서 고친 수량 · 지운 품목은 그대로 (2026-11-17)
+ *  4) '생산 실적 붙이기' — 이미 올린 작업의뢰서(작업계획서)의 가로 · 세로가 같은 품목에 생산 기록을 붙이고 MES 실적 표에 적는다.
+ *     2026-12-14 김태윤 이사님: 계획과 실적은 따로 올린다 — 작업의뢰서는 만들지 않는다. 의뢰서가 없는 번호는 건너뛰고 목록으로 보인다.
+ *     다시 올려도 같은 날 · 호기 · 주야간 기록은 건너뛰어 두 번 세지 않는다.
  */
 const PREVIEW_ROWS = 40;
 /** 작업의뢰서 만들기 — 의뢰번호 이만큼씩 */
@@ -43,6 +44,9 @@ const weekday = (d: string) => WEEKDAYS[new Date(`${d}T12:00:00Z`).getUTCDay()];
 const C_SCANNED = 'var(--brand-600)';
 const C_FILLED = 'color-mix(in srgb, var(--brand-600) 35%, white)';
 
+interface Missing { wo: string; no?: number; width?: number; height?: number; quantity: number }
+interface ImportResult { orders: number; logs: number; attachedQty: number; missingOrders: Missing[]; missingItems: Missing[]; manualKept: number; cappedQty: number }
+
 interface Stored { days: number; from: string | null; to: string | null; quantity: number; lastImport: { imported_at: string; source_file: string | null } | null; table: boolean }
 
 export default function MesImportPage() {
@@ -56,7 +60,9 @@ export default function MesImportPage() {
   const [range, setRange] = useState<{ from: string; to: string } | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [result, setResult] = useState<{ created: number; existing: number; existingLogs: number; changed: number; keptRemoved: number; manualKept: number; cappedQty: number } | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  /** 파일의 의뢰번호 가운데 작업의뢰서가 있는 것 — 올리기 전에 계획을 먼저 올렸는지 보인다 */
+  const [found, setFound] = useState<Set<string> | null>(null);
   const [stored, setStored] = useState<Stored | null>(null);
 
   const loadStored = () => {
@@ -118,6 +124,19 @@ export default function MesImportPage() {
     const wos = new Set(groups.map(g => g.wo));
     return allGroups.filter(g => wos.has(g.wo) && (!range || g.date <= range.to));
   }, [allGroups, groups, range]);
+  // 의뢰번호마다 작업의뢰서가 있는지 — 파일 · 기간이 바뀔 때 한 번
+  const orderNumbers = useMemo(() => [...new Set(orderGroups.map(g => g.wo))], [orderGroups]);
+  useEffect(() => {
+    setFound(null);
+    if (orderNumbers.length === 0) return;
+    let alive = true;
+    fetch('/api/production/mes-import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'check', numbers: orderNumbers }),
+    }).then(r => r.json()).then(b => { if (alive && Array.isArray(b.found)) setFound(new Set(b.found as string[])); }).catch(() => {});
+    return () => { alive = false; };
+  }, [orderNumbers]);
+  const foundCount = found ? orderNumbers.filter(n => found.has(n)).length : null;
+
   const earlierQty = useMemo(() => orderGroups.filter(g => range && g.date < range.from).reduce((t, g) => t + groupQty(g), 0), [orderGroups, range]);
   const days = useMemo(() => dailyTotals(groups), [groups]);
   const usedLines = useMemo(() => [...new Set(groups.map(g => g.line))].sort((a, b) => a - b), [groups]);
@@ -155,10 +174,8 @@ export default function MesImportPage() {
     if (groups.length === 0 || !range) return;
     if (!window.confirm(
       `${range.from} – ${range.to} MES 생산실적 ${s.total.toLocaleString()}조(바코드 ${s.scanned.toLocaleString()}장 + 번호 사이 ${s.filled.toLocaleString()}장)를 등록합니다.\n`
-      + `의뢰번호 ${s.orders.toLocaleString()}건을 작업의뢰서(생산 완료)로 만들고 날짜별 생산 기록을 붙입니다.
-`
-      + `이미 있는 의뢰서에는 지난번에 올린 뒤 새로 생긴 생산만 붙입니다. 화면에서 고친 수량 · 지운 품목은 그대로 둡니다.
-`
+      + `작업의뢰서가 있는 의뢰번호${foundCount !== null ? ` ${foundCount.toLocaleString()}건` : ''}에만 가로 · 세로가 같은 품목을 찾아 날짜별 생산 기록을 붙입니다. 작업의뢰서는 새로 만들지 않습니다.\n`
+      + (foundCount !== null && foundCount < orderNumbers.length ? `작업의뢰서가 없는 의뢰번호 ${(orderNumbers.length - foundCount).toLocaleString()}건은 건너뜁니다(생산일지에는 보입니다).\n` : '')
       + (earlierQty > 0 ? `기간 앞에서 시작한 의뢰서는 의뢰서가 온전하도록 기간 앞의 생산 ${earlierQty.toLocaleString()}조도 함께 붙입니다.
 ` : '')
       + '계속하시겠습니까?',
@@ -177,7 +194,8 @@ export default function MesImportPage() {
 
     setProgress({ done: 0, total: steps });
     setError('');
-    let created = 0, existing = 0, existingLogs = 0, changed = 0, keptRemoved = 0, manualKept = 0, cappedQty = 0, step = 0;
+    const sum: ImportResult = { orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0 };
+    let step = 0;
     try {
       // 의뢰번호 묶음마다 한 번 — 서버가 작업의뢰서 · 생산 기록을 먼저 넣고, 기간 안의 줄을 MES 실적 표에 적는다
       for (const batch of orderBatches) {
@@ -186,22 +204,22 @@ export default function MesImportPage() {
           body: JSON.stringify({ mode: 'orders', file: fileName, from: range.from, to: range.to, groups: batch }),
         });
         const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || '등록하지 못했습니다.');
-        created += body.created ?? 0;
-        existing += body.existing ?? 0;
-        existingLogs += body.existingLogs ?? 0;
-        changed += body.changed ?? 0;
-        keptRemoved += body.keptRemoved ?? 0;
-        manualKept += body.manualKept ?? 0;
-        cappedQty += body.cappedQty ?? 0;
+        if (!res.ok) throw new Error(body.error || '생산 실적을 붙이지 못했습니다.');
+        sum.orders += body.orders ?? 0;
+        sum.logs += body.logs ?? 0;
+        sum.attachedQty += body.attachedQty ?? 0;
+        sum.missingOrders.push(...(body.missingOrders ?? []));
+        sum.missingItems.push(...(body.missingItems ?? []));
+        sum.manualKept += body.manualKept ?? 0;
+        sum.cappedQty += body.cappedQty ?? 0;
         setProgress({ done: ++step, total: steps });
       }
-      setResult({ created, existing, existingLogs, changed, keptRemoved, manualKept, cappedQty });
-      toast.success(created > 0
-        ? `작업의뢰서 ${created.toLocaleString()}건을 새로 만들었습니다.`
-        : `새로 만든 작업의뢰서는 없습니다. 이미 있던 의뢰서에 새 생산 기록 ${existingLogs.toLocaleString()}줄을 붙였습니다.`);
+      setResult(sum);
+      toast.success(sum.logs > 0
+        ? `작업의뢰서 ${sum.orders.toLocaleString()}건에 생산 ${sum.attachedQty.toLocaleString()}조를 붙였습니다.`
+        : '새로 붙일 생산이 없습니다. 이미 붙어 있거나 작업의뢰서가 없는 의뢰번호입니다.');
     } catch (e) {
-      setError(`${e instanceof Error ? e.message : '등록하지 못했습니다.'} — 그때까지 들어간 것은 남아 있습니다. 다시 누르면 빠진 것만 이어서 넣습니다.`);
+      setError(`${e instanceof Error ? e.message : '생산 실적을 붙이지 못했습니다.'} — 그때까지 들어간 것은 남아 있습니다. 다시 누르면 빠진 것만 이어서 넣습니다.`);
     } finally {
       setProgress(null);
       loadStored();
@@ -216,7 +234,7 @@ export default function MesImportPage() {
       <PageHeader
         back={{ href: '/production', label: '생산 현황' }}
         title="MES 생산실적 가져오기"
-        description="MES 에서 내려받은 생산실적 엑셀(포장공정 바코드)을 업로드하면 이미 생산이 끝난 작업의뢰서를 한꺼번에 만들고 날짜 · 호기별 생산 실적을 붙입니다. 작업의뢰서 목록 · 상세와 일간 · 복층 · 주간 생산일지에 바로 보입니다."
+        description="작업의뢰서(작업계획서)를 먼저 올린 뒤, MES 에서 내려받은 생산실적 엑셀(포장공정 바코드)을 업로드하면 의뢰번호 · 가로 · 세로가 같은 품목에 날짜 · 호기별 생산 실적을 붙입니다. 작업의뢰서는 새로 만들지 않습니다."
       />
 
       {stored && stored.days > 0 && (
@@ -301,7 +319,8 @@ export default function MesImportPage() {
             <Stat label="등록할 생산 실적" value={`${s.total.toLocaleString()}조`} sub={`${range.from.slice(5)} – ${range.to.slice(5)} · ${days.length}일 생산`} strong />
             <Stat label="바코드로 찍힌 장수" value={`${s.scanned.toLocaleString()}장`} sub={`야간(18:00부터) ${s.night.toLocaleString()}조 포함`} />
             <Stat label="번호 사이를 채운 장수" value={`${s.filled.toLocaleString()}장`} sub="첫 장 · 끝 장만 찍힌 사이 장" />
-            <Stat label="의뢰번호" value={`${s.orders.toLocaleString()}건`} sub={`품목 ${s.items.toLocaleString()}줄`} />
+            <Stat label="의뢰번호" value={`${s.orders.toLocaleString()}건`}
+              sub={foundCount === null ? `품목 ${s.items.toLocaleString()}줄 · 작업의뢰서 확인 중…` : `작업의뢰서 있음 ${foundCount.toLocaleString()}건 · 없음 ${(orderNumbers.length - foundCount).toLocaleString()}건`} />
           </div>
 
           {/* 4. 날짜별 */}
@@ -338,14 +357,19 @@ export default function MesImportPage() {
             <CardContent className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 text-sm">
-                  <p className="font-bold">생산 실적 등록</p>
+                  <p className="font-bold">생산 실적 붙이기</p>
                   <p className="mt-0.5 break-keep text-muted-foreground">
-                    등록하면 의뢰번호 <b className="text-foreground">{s.orders.toLocaleString()}건</b>이 작업의뢰서(생산 완료)로 들어가고, <b className="text-foreground">{s.total.toLocaleString()}조</b>가 날짜별 생산 실적으로 붙어 작업의뢰서 상세 · 생산일지에 바로 보입니다.
+                    작업의뢰서가 있는 의뢰번호{foundCount !== null && <> <b className="text-foreground">{foundCount.toLocaleString()}건</b></>}의 같은 규격 품목에 날짜별 생산 실적을 붙입니다. 작업의뢰서 상세 · 생산 현황 · 생산일지에 바로 보입니다.
                   </p>
+                  {foundCount !== null && foundCount < orderNumbers.length && (
+                    <p className="mt-1 break-keep text-xs font-medium text-amber-700">
+                      작업의뢰서가 없는 의뢰번호 {(orderNumbers.length - foundCount).toLocaleString()}건은 건너뜁니다. 작업계획서를 먼저 올린 뒤 이 파일을 다시 올리면 붙습니다.
+                    </p>
+                  )}
                 </div>
                 <Button onClick={runImport} disabled={!MES_COMMIT_ENABLED || groups.length === 0 || !!progress}>
                   {progress ? <Loader2 className="animate-spin" /> : <ClipboardCheck />}
-                  {progress ? `등록 중… ${Math.round(progress.done / progress.total * 100)}%` : `작업의뢰서 · 생산 실적 등록`}
+                  {progress ? `붙이는 중… ${Math.round(progress.done / progress.total * 100)}%` : '생산 실적 붙이기'}
                 </Button>
               </div>
               {progress && (
@@ -358,25 +382,47 @@ export default function MesImportPage() {
                   <span>같은 규격 여러 장은 첫 장 · 끝 장에만 바코드를 찍는 경우가 있습니다. 같은 품목의 <b className="text-foreground">바코드 번호 사이가 비면 그 장수를 채우고</b>, 뒤에 찍힌 장과 같은 날 · 호기에 생산한 것으로 봅니다({MAX_FILL_GAP}장 넘게 벌어지면 채우지 않습니다{grouping.bigGaps > 0 ? ` — 이 기간 ${grouping.bigGaps}곳` : ''}).</span></li>
                 <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />주간 · 야간은 바코드를 찍은 시각으로 나눕니다. <b className="text-foreground">18:00부터 야간</b>입니다(석식 17:30–18:00에 찍힌 것은 주간).</li>
                 <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />
-                  <span>다시 올려도 두 번 세지 않습니다. 이미 만든 작업의뢰서에는 <b className="text-foreground">지난번에 올린 뒤 새로 생긴 생산만</b> 붙이고, 화면에서 고친 수량 · 지운 품목은 그대로 둡니다.</span></li>
-                <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />작업의뢰서는 MES 의 의뢰번호 · 거래처 · 현장 · 품목(NO · 품명 · 규격 · 비고)으로 만들고, 수량은 MES 장수, 의뢰일은 첫 생산일, 상태는 완료입니다(납품은 기록하지 않습니다).</li>
-                <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />등록 화면이나 지난 작업의뢰서 가져오기로 넣은 작업의뢰서는 새로 만들지 않습니다. <b className="text-foreground">손으로 생산을 입력한 품목은 그대로 두고</b>, 입력이 없는 품목만 의뢰 수량까지 MES 로 채웁니다.</li>
+                  <span>품목은 번호(NO)가 아니라 <b className="text-foreground">가로 · 세로가 같은 품목</b>에 붙입니다. 같은 규격이 여럿이면 비고(동 · 호) · 품명이 가까운 품목으로 고릅니다. 규격이 맞는 품목이 없으면 붙이지 않고 아래에 목록으로 보입니다.</span></li>
+                <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />
+                  <span><b className="text-foreground">손으로 생산을 입력한 품목은 그대로 두고</b>, 입력이 없는 품목만 의뢰 수량까지 채웁니다. 같은 파일을 다시 올려도 같은 날 · 호기 · 주야간 기록은 건너뛰어 두 번 세지 않습니다.</span></li>
               </ul>
               {result && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-success-50 px-3 py-2 text-sm font-medium text-success">
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>
-                    작업의뢰서 {result.created.toLocaleString()}건을 새로 만들었습니다.
-                    {result.existing > 0 && ` 이미 있던 ${result.existing.toLocaleString()}건에는 새로 생긴 생산 기록 ${result.existingLogs.toLocaleString()}줄${result.changed > 0 ? ` · 장수가 달라진 ${result.changed.toLocaleString()}줄` : ''}만 반영했습니다.`}
-                    {result.keptRemoved > 0 && ` 화면에서 지운 품목 ${result.keptRemoved.toLocaleString()}개는 다시 만들지 않았습니다.`}
-                    {result.manualKept > 0 && ` 손으로 생산을 입력한 품목 ${result.manualKept.toLocaleString()}개는 MES 로 더하지 않았습니다.`}
-                    {result.cappedQty > 0 && ` 의뢰 수량을 넘는 ${result.cappedQty.toLocaleString()}조는 넣지 않았습니다.`}
-                  </span>
-                  <span className="ml-auto flex gap-1.5">
-                    <Link href="/work-orders" className={buttonVariants({ variant: 'outline', size: 'sm' })}>작업의뢰서</Link>
-                    <Link href="/production/report?view=bokcheung" className={buttonVariants({ variant: 'outline', size: 'sm' })}>복층생산일지</Link>
-                    <Link href="/production/report?view=weekly" className={buttonVariants({ variant: 'outline', size: 'sm' })}>주간생산일지</Link>
-                  </span>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-success-50 px-3 py-2 text-sm font-medium text-success">
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>
+                      작업의뢰서 {result.orders.toLocaleString()}건에 생산 {result.attachedQty.toLocaleString()}조(기록 {result.logs.toLocaleString()}줄)를 붙였습니다.
+                      {result.manualKept > 0 && ` 생산이 이미 들어가 있던 품목(손 입력 · 출고 수량으로 생산 처리) ${result.manualKept.toLocaleString()}개는 그대로 두었습니다.`}
+                      {result.cappedQty > 0 && ` 의뢰 수량을 넘는 ${result.cappedQty.toLocaleString()}조는 넣지 않았습니다.`}
+                    </span>
+                    <span className="ml-auto flex gap-1.5">
+                      <Link href="/production" className={buttonVariants({ variant: 'outline', size: 'sm' })}>생산 현황</Link>
+                      <Link href="/production/report?view=bokcheung" className={buttonVariants({ variant: 'outline', size: 'sm' })}>복층생산일지</Link>
+                      <Link href="/production/report?view=weekly" className={buttonVariants({ variant: 'outline', size: 'sm' })}>주간생산일지</Link>
+                    </span>
+                  </div>
+                  {result.missingOrders.length > 0 && (
+                    <details className="rounded-lg border border-warning/40 bg-warning-50 px-3 py-2 text-sm">
+                      <summary className="cursor-pointer font-semibold">
+                        작업의뢰서가 없어 건너뛴 의뢰번호 {result.missingOrders.length.toLocaleString()}건 · {result.missingOrders.reduce((t, m) => t + m.quantity, 0).toLocaleString()}조
+                      </summary>
+                      <p className="mt-1 text-xs text-muted-foreground">작업계획서를 올린 뒤 이 파일을 다시 올리면 붙습니다.</p>
+                      <p className="tabular mt-1 break-all text-xs">{result.missingOrders.map(m => m.wo).join(', ')}</p>
+                    </details>
+                  )}
+                  {result.missingItems.length > 0 && (
+                    <details className="rounded-lg border border-warning/40 bg-warning-50 px-3 py-2 text-sm">
+                      <summary className="cursor-pointer font-semibold">
+                        규격이 맞는 품목이 없어 붙이지 않은 MES 품목 {result.missingItems.length.toLocaleString()}개
+                      </summary>
+                      <ul className="tabular mt-1 space-y-0.5 text-xs text-muted-foreground">
+                        {result.missingItems.slice(0, 100).map((m, i) => (
+                          <li key={i}>{m.wo} · NO {m.no} · {m.width}×{m.height} · {m.quantity.toLocaleString()}조</li>
+                        ))}
+                        {result.missingItems.length > 100 && <li>외 {(result.missingItems.length - 100).toLocaleString()}개</li>}
+                      </ul>
+                    </details>
+                  )}
                 </div>
               )}
             </CardContent>

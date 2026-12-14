@@ -165,7 +165,7 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
           : view === 'outsource'
             ? '외주로 지정한 작업의뢰서의 생산 업체와 담당자 연락처를 확인합니다.'
           : view === 'done'
-            ? '오창공장에서 생산을 마친 작업의뢰서입니다. MES 생산실적으로 등록한 지난 작업의뢰서도 여기에 있습니다.'
+            ? '오창공장에서 생산을 마친 작업의뢰서입니다.'
             : '오창공장에서 생산할 진행 중인 작업의뢰서입니다. 생산 입력에서 당일 생산 수량을 입력하세요.'}
         actions={
           <>
