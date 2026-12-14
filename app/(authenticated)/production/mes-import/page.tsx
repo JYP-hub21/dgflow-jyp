@@ -385,6 +385,8 @@ export default function MesImportPage() {
                   <span>품목은 번호(NO)가 아니라 <b className="text-foreground">가로 · 세로가 같은 품목</b>에 붙입니다. 같은 규격이 여럿이면 비고(동 · 호) · 품명이 가까운 품목으로 고릅니다. 규격이 맞는 품목이 없으면 붙이지 않고 아래에 목록으로 보입니다.</span></li>
                 <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />
                   <span><b className="text-foreground">손으로 생산을 입력한 품목은 그대로 두고</b>, 입력이 없는 품목만 의뢰 수량까지 채웁니다. 같은 파일을 다시 올려도 같은 날 · 호기 · 주야간 기록은 건너뛰어 두 번 세지 않습니다.</span></li>
+                <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />
+                  <span>작업계획서를 올릴 때 <b className="text-foreground">완료로 보관</b>한 지난 의뢰서는 실적을 붙여도 완료 그대로 둡니다(납품 대기에 쌓이지 않습니다). 진행 중 의뢰서는 다 만들면 납품 대기로 넘어갑니다.</span></li>
               </ul>
               {result && (
                 <div className="space-y-2">

@@ -180,9 +180,11 @@ interface Missing { wo: string; no?: number; width?: number; height?: number; qu
 async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) {
   const plans = planMesOrders(groups);
   const numbers = plans.map(p => p.work_order_number);
-  const { data: found, error } = await supabase.from('dgflow_work_orders').select('id, work_order_number').in('work_order_number', numbers);
+  const { data: found, error } = await supabase.from('dgflow_work_orders').select('id, work_order_number, status').in('work_order_number', numbers);
   if (error) throw new Error(error.message);
   const orderId = new Map((found ?? []).map(r => [r.work_order_number as string, r.id as string]));
+  // '완료로 보관' 한 지난 의뢰서 — 생산 기록은 붙이되 상태는 그대로 둔다(진행 중으로 되살아나 납품 대기에 쌓이지 않게)
+  const archived = new Set((found ?? []).filter(r => r.status === 'completed').map(r => r.id as string));
 
   const missingOrders: Missing[] = plans.filter(p => !orderId.has(p.work_order_number))
     .map(p => ({ wo: p.work_order_number, quantity: p.items.reduce((t, it) => t + it.quantity, 0) }));
@@ -258,7 +260,7 @@ async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) 
   // 생산 수량 = 기록의 합, 의뢰서 상태도 기록에서 — 여러 건을 한꺼번에
   const items = [...touchedItems];
   for (let i = 0; i < items.length; i += 10) await Promise.all(items.slice(i, i + 10).map(id => syncProducedQuantity(supabase, id)));
-  const orders = [...touchedOrders];
+  const orders = [...touchedOrders].filter(id => !archived.has(id));
   for (let i = 0; i < orders.length; i += 10) await Promise.all(orders.slice(i, i + 10).map(id => syncWorkOrderStatus(supabase, id)));
   return { orders: old.length, logs: logsInserted, attachedQty, missingOrders, missingItems, manualKept, cappedQty };
 }
