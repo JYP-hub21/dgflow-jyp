@@ -44,14 +44,17 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
 
   // 남은 품목 — 진행 중 의뢰서의 품목 중 잔여가 있는 것. 열끼리 비교는 쿼리로 못 해 여기서 거른다
   // 진행 중 의뢰서가 1,000건을 넘으면 남은 품목이 말없이 잘렸다 — 끝까지 나눠 읽는다 (2026-11-16 점검 P16)
+  // 2026-12-14: 의뢰서 2,500건 · 품목 3만 4천 줄이 되자 이 화면이 24초 걸렸다. '남은 품목' 탭이 아니면 품목은 개수만 세면 되므로
+  // 수량 두 칸만 읽고, 마지막 생산일 · 담당자도 그 탭에서만 찾는다 (화면에 보이는 것은 그대로).
+  const isRemaining = view === 'remaining';
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const openOrders: any[] = await fetchAll<any>((a, b) => supabase
     .from('dgflow_work_orders')
-    .select(`
+    .select(isRemaining ? `
       id, work_order_number, delivery_date, created_at, customer_label, site_label,
       order:dgflow_orders(customer:dgflow_customers(short_name), site:dgflow_sites(site_name)),
       items:dgflow_work_order_items(id, product_name, width_mm, height_mm, quantity, produced_quantity, sort_order, item_no, remark)
-    `)
+    ` : 'id, created_at, items:dgflow_work_order_items(quantity, produced_quantity)')
     .in('status', ['pending', 'in_progress'])
     // 오창공장의 할 일만 — 외주로 준 의뢰서는 '외주' 에서 따로 본다 (2026-11-02)
     .eq('production_site', 'ochang')
@@ -60,7 +63,7 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
   // 의뢰서마다 마지막으로 생산한 날 · 현장 담당자 (2026-10-30 피드백 — 오래 밀린 미작업 · 누구 건인지)
   const openIds = (openOrders || []).map(wo => wo.id as string);
   const lastProduced = new Map<string, string>();
-  if (openIds.length > 0) {
+  if (isRemaining && openIds.length > 0) {
     // `.limit(5000)` 을 줘도 1,000줄에서 잘려 오래 밀린 의뢰서의 마지막 생산일이 비었다 — 끝까지 나눠 읽는다
     const lastLogs = await fetchAllIn<{ work_order_id: string; production_date: string }>(openIds, (chunk, a, b) => supabase
       .from('dgflow_production_logs').select('work_order_id, production_date')
@@ -70,7 +73,8 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
       if (!prev || l.production_date > prev) lastProduced.set(l.work_order_id, l.production_date);
     }
   }
-  const contacts = await contactsForWorkOrders(createServiceRoleClient(), openIds);
+  // 담당자 — '남은 품목' 탭은 진행 중 의뢰서 전부, 다른 탭은 아래 목록에 보이는 의뢰서만 (목록을 읽은 뒤 채운다)
+  let contacts = isRemaining ? await contactsForWorkOrders(createServiceRoleClient(), openIds) : new Map<string, SiteContact>();
 
   const remainingGroups: RemainingGroup[] = (openOrders || [])
     .map(wo => {
@@ -115,6 +119,7 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
   // 납품 수량 · 수신 확인 — 표가 생기기 전에는 빈 값으로 온다
   const listIds = (workOrders || []).map(wo => wo.id as string);
   const service = createServiceRoleClient();
+  if (!isRemaining) contacts = await contactsForWorkOrders(service, listIds);
   const [{ logs: deliveries }, { storage: receiptStorage, receipts }] = await Promise.all([
     loadDeliveries(service, listIds), loadReceipts(service, listIds),
   ]);
