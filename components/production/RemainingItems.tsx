@@ -45,8 +45,13 @@ export interface RemainingGroup {
 /** 이 날 수가 지나도록 손대지 않은 의뢰서는 눈에 띄게 (회의: "못 만들면 한 달까지 밀린다") */
 const STALE_DAYS = 14;
 
-export default function RemainingItems({ groups, today }: { groups: RemainingGroup[]; today: string }) {
-  if (groups.length === 0) {
+/**
+ * groups = 이번 쪽에 그릴 의뢰서, all = 위 요약 숫자를 셀 전체(없으면 groups).
+ * 2026-12-14 남은 의뢰서가 2,376건이 되자 한 화면에 다 그리면 95MB가 돼 쪽을 나눴다.
+ */
+export default function RemainingItems({ groups, all: allGroups, today }: { groups: RemainingGroup[]; all?: RemainingGroup[]; today: string }) {
+  const summary = allGroups ?? groups;
+  if (summary.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed bg-card py-10 text-center">
         <CheckCircle className="h-6 w-6 text-success" />
@@ -56,7 +61,7 @@ export default function RemainingItems({ groups, today }: { groups: RemainingGro
     );
   }
 
-  const all = groups.flatMap(g => g.items);
+  const all = summary.flatMap(g => g.items);
   const remainingQty = all.reduce((s, i) => s + i.quantity - i.produced_quantity, 0);
   const remainingArea = all.reduce((s, i) => s + i.width_mm * i.height_mm * (i.quantity - i.produced_quantity) / 1_000_000, 0);
   const untouched = all.filter(i => i.produced_quantity === 0).length;
@@ -65,7 +70,7 @@ export default function RemainingItems({ groups, today }: { groups: RemainingGro
     <div className="space-y-4">
       <Card size="sm">
         <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Stat label="작업의뢰서" value={groups.length} unit="건" />
+          <Stat label="작업의뢰서" value={summary.length} unit="건" />
           <Stat label="남은 품목" value={all.length} unit="건" />
           <Stat label="남은 수량" value={remainingQty} unit="조" strong />
           <Stat label="남은 면적" value={remainingArea.toFixed(2)} unit="M²" />

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import Pagination from '@/components/ui/pagination';
 import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supabase/server';
 import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all';
 import { workOrderLabels, type WorkOrderLabelSource } from '@/lib/work-order/labels';
@@ -28,8 +29,10 @@ import { ChevronLeft, ChevronRight, Truck } from 'lucide-react';
  * 예전에는 생산 입력 화면 안의 탭이라 어디서 넣는지 찾기 어려웠다.
  * 위 요약 → 납품할 것(진행 중 의뢰서) · 납품 기록(달마다 날짜별 + 그래프) · 재고(생산 후 미납품, 2026-11-13 회의).
  */
+const TODO_PAGE = 20;
+
 export default async function DeliveriesPage({ searchParams }: {
-  searchParams: Promise<{ view?: string; q?: string; month?: string; only?: string }>;
+  searchParams: Promise<{ view?: string; q?: string; month?: string; only?: string; page?: string }>;
 }) {
   const params = await searchParams;
   const view = params.view === 'history' ? 'history' : params.view === 'stock' ? 'stock' : 'todo';
@@ -91,6 +94,9 @@ export default async function DeliveriesPage({ searchParams }: {
     // 지금 실을 수 있는 것(만들어 놓고 안 나간 것)이 있는 의뢰서가 위, 그 안에서는 납기가 가까운 것부터
     .sort((a, b) => Number(b.todo.ready > 0) - Number(a.todo.ready > 0)
       || (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created));
+
+  const todoPage = Math.max(1, parseInt(params.page || '1') || 1);
+  const todoOffset = (todoPage - 1) * TODO_PAGE;
 
   // 요약
   const readyOrders = todos.filter(r => r.todo.ready > 0).length;
@@ -203,7 +209,9 @@ export default async function DeliveriesPage({ searchParams }: {
       {view === 'todo' ? (
         <>
           <ListSearch action="/deliveries" value={q} />
-          <TodoList rows={todos} today={today} />
+          {/* 2026-12-14: 납품 대기가 2,500건이 되자 한 화면 42MB · 11초가 됐다 → 20건씩 쪽을 나눈다 (위 요약 숫자는 전체) */}
+          <TodoList rows={todos.slice(todoOffset, todoOffset + TODO_PAGE)} today={today} />
+          <Pagination totalCount={todos.length} pageSize={TODO_PAGE} />
         </>
       ) : view === 'stock' ? (
         <StockView rows={stockRows} shown={stockShown} overdueOnly={overdueOnly} today={today} error={stockError} />

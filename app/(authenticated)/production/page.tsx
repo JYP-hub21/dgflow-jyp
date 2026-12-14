@@ -60,12 +60,29 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
     .eq('production_site', 'ochang')
     .order('id').range(a, b)).catch((e: unknown) => { console.error('[production] 진행 중 의뢰서', e); return []; });
 
-  // 의뢰서마다 마지막으로 생산한 날 · 현장 담당자 (2026-10-30 피드백 — 오래 밀린 미작업 · 누구 건인지)
-  const openIds = (openOrders || []).map(wo => wo.id as string);
+  // 남은 품목 — 의뢰서별로 묶고 납기 가까운 것부터, 납기가 없으면 뒤로 (그 안에서는 먼저 등록한 것부터)
+  const remainingAll: RemainingGroup[] = (openOrders || [])
+    .map(wo => {
+      const labels = workOrderLabels(wo as unknown as WorkOrderLabelSource);
+      const items = ((wo.items || []) as RemainingItem[])
+        .filter(i => i.quantity - i.produced_quantity > 0)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+      return {
+        id: wo.id, work_order_number: wo.work_order_number, delivery_date: wo.delivery_date,
+        customer: labels.customer ?? null, site: labels.site ?? null, items, created_at: wo.created_at as string,
+        last_produced: null, contact: null,
+      };
+    })
+    .filter(g => g.items.length > 0)
+    .sort((a, b) => (a.delivery_date ?? '9999').localeCompare(b.delivery_date ?? '9999') || a.created_at.localeCompare(b.created_at));
+
+  // 2026-12-14: 남은 의뢰서가 2,376건이 되자 이 탭이 한 화면 95MB · 27초가 됐다 → 20건씩 쪽을 나누고,
+  // 마지막 생산일 · 담당자(2026-10-30 피드백 — 오래 밀린 미작업 · 누구 건인지)는 지금 쪽에 보이는 의뢰서만 찾는다
+  const pageGroups = isRemaining ? remainingAll.slice(offset, offset + PAGE_SIZE) : [];
+  const pageIds = pageGroups.map(g => g.id);
   const lastProduced = new Map<string, string>();
-  if (isRemaining && openIds.length > 0) {
-    // `.limit(5000)` 을 줘도 1,000줄에서 잘려 오래 밀린 의뢰서의 마지막 생산일이 비었다 — 끝까지 나눠 읽는다
-    const lastLogs = await fetchAllIn<{ work_order_id: string; production_date: string }>(openIds, (chunk, a, b) => supabase
+  if (pageIds.length > 0) {
+    const lastLogs = await fetchAllIn<{ work_order_id: string; production_date: string }>(pageIds, (chunk, a, b) => supabase
       .from('dgflow_production_logs').select('work_order_id, production_date')
       .in('work_order_id', chunk).order('production_date', { ascending: false }).order('id').range(a, b)).catch(() => []);
     for (const l of lastLogs) {
@@ -73,27 +90,12 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
       if (!prev || l.production_date > prev) lastProduced.set(l.work_order_id, l.production_date);
     }
   }
-  // 담당자 — '남은 품목' 탭은 진행 중 의뢰서 전부, 다른 탭은 아래 목록에 보이는 의뢰서만 (목록을 읽은 뒤 채운다)
-  let contacts = isRemaining ? await contactsForWorkOrders(createServiceRoleClient(), openIds) : new Map<string, SiteContact>();
-
-  const remainingGroups: RemainingGroup[] = (openOrders || [])
-    .map(wo => {
-      const labels = workOrderLabels(wo as unknown as WorkOrderLabelSource);
-      const items = ((wo.items || []) as RemainingItem[])
-        .filter(i => i.quantity - i.produced_quantity > 0)
-        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-      const contact = contacts.get(wo.id as string);
-      return {
-        id: wo.id, work_order_number: wo.work_order_number, delivery_date: wo.delivery_date,
-        customer: labels.customer ?? null, site: labels.site ?? null, items, created_at: wo.created_at as string,
-        last_produced: lastProduced.get(wo.id as string) ?? null,
-        contact: contact ?? null,
-      };
-    })
-    .filter(g => g.items.length > 0)
-    // 납기 가까운 것부터, 납기가 없으면 뒤로 (그 안에서는 먼저 등록한 것부터)
-    .sort((a, b) => (a.delivery_date ?? '9999').localeCompare(b.delivery_date ?? '9999') || a.created_at.localeCompare(b.created_at));
-  const remainingItemCount = remainingGroups.reduce((s, g) => s + g.items.length, 0);
+  // 담당자 — '남은 품목' 탭은 지금 쪽의 의뢰서, 다른 탭은 아래 목록에 보이는 의뢰서만 (목록을 읽은 뒤 채운다)
+  let contacts = pageIds.length > 0 ? await contactsForWorkOrders(createServiceRoleClient(), pageIds) : new Map<string, SiteContact>();
+  const remainingGroups: RemainingGroup[] = pageGroups.map(g => ({
+    ...g, last_produced: lastProduced.get(g.id) ?? null, contact: contacts.get(g.id) ?? null,
+  }));
+  const remainingItemCount = remainingAll.reduce((s, g) => s + g.items.length, 0);
   const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
 
   const q = (params.q ?? '').trim();
@@ -194,7 +196,10 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
 
       {(view === 'orders' || view === 'done') && <ListSearch action="/production" value={q} view={view === 'done' ? 'done' : undefined} />}
 
-      {view === 'remaining' ? <RemainingItems groups={remainingGroups} today={today} />
+      {view === 'remaining' ? <>
+        <RemainingItems groups={remainingGroups} all={remainingAll} today={today} />
+        <Pagination totalCount={remainingAll.length} pageSize={PAGE_SIZE} />
+      </>
       : view === 'outsource' ? <OutsourceList rows={(outsourced || []).map(wo => ({
           id: wo.id as string,
           number: wo.work_order_number as string,
