@@ -11,6 +11,7 @@ import {
 import type { WorkOrderSourceItem } from '@/lib/work-order/build';
 import { cn } from '@/lib/utils';
 import PrismMark from '@/components/prism/PrismMark';
+import { PrismKeyNotice, isKeyError, markPrismUnavailable, usePrismAvailable } from '@/components/prism/usePrismStatus';
 
 interface Result {
   plan: AiPlan;
@@ -85,6 +86,9 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
   onEdit: () => void;
 }) {
   const [draft, setDraft] = useState('');
+  /** AI 키가 연결돼 있는지 — false 면 안내를 보이고 요청을 막는다 (2026-12-14) */
+  const available = usePrismAvailable();
+  const off = available === false;
   const [history, setHistory] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -109,7 +113,7 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
 
   async function send(instruction = draft, carry?: { history: string[]; previous: AiPlan | null; usage?: AiUsage; loaded?: string[] }) {
     const base = buildRequest(instruction);
-    if (!base || (busy && !carry)) return;
+    if (!base || (busy && !carry) || off) return;
     const prevPlan = carry ? carry.previous : result?.plan.action === 'arrange' ? result.plan : null;
     const prevHistory = carry ? carry.history : result ? history : [];
     const req: AiPackagingRequest = { ...base, history: prevHistory, previous: prevPlan, just_loaded: carry?.loaded };
@@ -122,7 +126,10 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
         body: JSON.stringify(req),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error ?? 'DG 프리즘이 답하지 못했습니다.');
+      if (!res.ok) {
+        if (isKeyError(body)) { resend.current = null; markPrismUnavailable(); setNote(''); return; }
+        throw new Error(body.error ?? 'DG 프리즘이 답하지 못했습니다.');
+      }
       const plan = body.plan as AiPlan;
       const names = req.sheets.map(s => s.name);
 
@@ -208,6 +215,8 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
             <p className="break-keep text-[13px] text-muted-foreground">발주서 규격정리 전문가 — 질문하거나 지시하면 포장 · 순서 · 시트 합치기까지 처리합니다</p>
           </div>
         </header>
+
+        {off && <PrismKeyNotice detail="키를 연결하기 전에도 다른 포장 방식(발주서 포장 지시문 · 동별 분리 · 직접 구성)으로 그대로 작업할 수 있습니다." />}
 
         {!result && (
           <div className="space-y-2">
@@ -316,7 +325,7 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
                 <p className="break-keep text-xs text-muted-foreground">
                   {shorten(label(result.applied.unassigned))} — 이대로 다운로드하면 ERP 엑셀의 _미배정 시트에 별도로 포함됩니다. 재구성을 요청하면 대부분 바로잡힙니다.
                 </p>
-                <Button size="sm" variant="outline" disabled={busy}
+                <Button size="sm" variant="outline" disabled={busy || off}
                   onClick={() => void send(`${label(result.applied!.unassigned)} 행이 어느 포장에도 포함되지 않았습니다. 누락된 행까지 모두 포장에 넣어 다시 구성해 주세요.`)}>
                   <RotateCcw />누락 행 포함 재구성
                 </Button>
@@ -377,7 +386,7 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
             </span>
           </label>
           <Textarea id="dg-prism-request" ref={box} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={onKey}
-            disabled={busy} rows={result ? 2 : 4} maxLength={MAX_INSTRUCTION}
+            disabled={busy || off} rows={result ? 2 : 4} maxLength={MAX_INSTRUCTION}
             className="bg-card text-sm leading-relaxed shadow-xs"
             placeholder={result
               ? '예) 이 두 포장은 하나로 합쳐 주세요. / 이 포장은 모두 몇 조인지 알려 주세요. / 위치 칸에서 이 문구는 삭제해 주세요.'
@@ -385,8 +394,8 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
           {!result && (
             <div className="flex flex-wrap gap-1.5">
               {QUICK.filter(q => !q.merge || canMerge).map(q => (
-                <button key={q.label} type="button" onClick={() => addQuick(q.text)} disabled={busy} title={q.text}
-                  className="rounded-full border border-brand-600/25 bg-card px-2.5 py-1 text-xs text-brand-800 transition-colors hover:border-brand-600 hover:bg-brand-50">
+                <button key={q.label} type="button" onClick={() => addQuick(q.text)} disabled={busy || off} title={q.text}
+                  className="rounded-full border border-brand-600/25 bg-card px-2.5 py-1 text-xs text-brand-800 transition-colors hover:border-brand-600 hover:bg-brand-50 disabled:pointer-events-none disabled:opacity-50">
                   + {q.label}
                 </button>
               ))}
@@ -394,10 +403,10 @@ export default function DgPrismPanel({ ready, canMerge = false, sheetKey, sheetN
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="tabular text-xs text-muted-foreground">
-              {busy ? '' : ready ? `${draft.length.toLocaleString()} / ${MAX_INSTRUCTION.toLocaleString()}자 · Ctrl+Enter 로 전송` : '발주서를 업로드하면 요청할 수 있습니다'}
+              {busy ? '' : off ? 'AI API 키 연결 후 요청할 수 있습니다' : ready ? `${draft.length.toLocaleString()} / ${MAX_INSTRUCTION.toLocaleString()}자 · Ctrl+Enter 로 전송` : '발주서를 업로드하면 요청할 수 있습니다'}
             </span>
-            <Button onClick={() => void send()} disabled={!ready || busy || (!!result && !draft.trim())}
-              className={cn(ready && !busy && 'shadow-md shadow-brand-600/20')}>
+            <Button onClick={() => void send()} disabled={!ready || busy || off || (!!result && !draft.trim())}
+              className={cn(ready && !busy && !off && 'shadow-md shadow-brand-600/20')}>
               {busy ? <Loader2 className="animate-spin" /> : <Send />}
               {busy ? 'DG 프리즘 분석 중…' : result ? '이어서 요청' : draft.trim() ? 'DG 프리즘에게 요청' : '발주서대로 구성 요청'}
             </Button>

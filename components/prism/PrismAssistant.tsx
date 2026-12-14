@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ArrowUp, ArrowUpRight, Check, ChevronRight, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import PrismMark from '@/components/prism/PrismMark';
+import { PrismKeyNotice, checkPrism, isKeyError, markPrismUnavailable, usePrismAvailable } from '@/components/prism/usePrismStatus';
 import { useCurrentUser } from '@/components/layout/CurrentUser';
 import { answerAsText, LINKS, MAX_QUESTION, type ChatTurn, type PrismAction, type PrismAnswer, type Tone } from '@/lib/prism/chat';
 import { readDraftsBetween } from '@/lib/production/bokcheung-drafts';
@@ -50,6 +51,9 @@ export default function PrismAssistant() {
   const user = useCurrentUser();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  /** AI 키가 연결돼 있는지 — false 면 안내를 보이고 입력을 막는다 (2026-12-14) */
+  const available = usePrismAvailable();
+  const off = available === false;
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -77,6 +81,8 @@ export default function PrismAssistant() {
   const ask = useCallback(async (question: string) => {
     const q = question.trim().slice(0, MAX_QUESTION);
     if (!q || busy) return;
+    // 키 연결 전이면 묻지 않는다 — 메뉴 버튼으로 질문을 같이 넘겨 열었을 때도
+    if (!(await checkPrism())) return;
     const history: Message[] = [...messages, { role: 'user', text: q }];
     setMessages(history);
     setDraft('');
@@ -91,6 +97,12 @@ export default function PrismAssistant() {
         body: JSON.stringify({ turns, path: pathname }),
       });
       const body = await res.json().catch(() => ({}));
+      if (!res.ok && isKeyError(body)) {
+        markPrismUnavailable();
+        setMessages(messages);
+        setDraft(q);
+        return;
+      }
       if (!res.ok || !body.answer) throw new Error(body.error ?? 'DG 프리즘이 답하지 못했습니다.');
       const answer = body.answer as PrismAnswer;
       setMessages([...history, { role: 'assistant', text: answer.reply, answer, krw: body.krw }]);
@@ -154,6 +166,8 @@ export default function PrismAssistant() {
 
       {/* 대화 */}
       <div ref={scroller} className="flex-1 space-y-5 overflow-y-auto px-4 py-5">
+        {off && <PrismKeyNotice detail="발주 · 생산 · 납품 화면은 그대로 쓸 수 있습니다. 키를 연결하면 이 대화창에서 바로 물어볼 수 있습니다." />}
+
         {messages.length === 0 && (
           <div className="space-y-4">
             <div>
@@ -164,8 +178,8 @@ export default function PrismAssistant() {
             </div>
             <div className="space-y-1.5">
               {SUGGESTIONS.map(s => (
-                <button key={s} type="button" onClick={() => void ask(s)} disabled={busy}
-                  className="flex w-full items-center justify-between rounded-xl bg-card px-4 py-3 text-left text-sm font-medium ring-1 ring-border transition-colors hover:bg-brand-50 hover:ring-brand-600/30">
+                <button key={s} type="button" onClick={() => void ask(s)} disabled={busy || off}
+                  className="flex w-full items-center justify-between rounded-xl bg-card px-4 py-3 text-left text-sm font-medium ring-1 ring-border transition-colors hover:bg-brand-50 hover:ring-brand-600/30 disabled:pointer-events-none disabled:opacity-50">
                   {s}<ChevronRight className="h-4 w-4 text-muted-foreground" />
                 </button>
               ))}
@@ -208,15 +222,15 @@ export default function PrismAssistant() {
       {/* 입력 */}
       <form className="shrink-0 border-t bg-card p-3" onSubmit={e => { e.preventDefault(); void ask(draft); }}>
         <div className="flex items-end gap-2 rounded-2xl bg-muted/60 px-3 py-2 ring-1 ring-border focus-within:ring-brand-600/40">
-          <textarea ref={input} value={draft} rows={1} maxLength={MAX_QUESTION}
+          <textarea ref={input} value={draft} rows={1} maxLength={MAX_QUESTION} disabled={off}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => {
               // 한글 조합 중 Enter 는 글자 확정이다 — 그때 보내면 마지막 글자가 두 번 간다
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(draft); }
             }}
-            placeholder="DG 프리즘에게 물어보기"
+            placeholder={off ? 'AI API 키 연결 후 이용할 수 있습니다' : 'DG 프리즘에게 물어보기'}
             className="max-h-32 min-h-6 flex-1 resize-none bg-transparent py-1 text-base leading-relaxed md:text-sm outline-none [field-sizing:content] placeholder:text-muted-foreground" />
-          <button type="submit" disabled={busy || !draft.trim()} aria-label="보내기"
+          <button type="submit" disabled={busy || off || !draft.trim()} aria-label="보내기"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-800 text-white transition-opacity disabled:opacity-30">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
           </button>

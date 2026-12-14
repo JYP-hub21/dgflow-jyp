@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { createClient } from '@/lib/supabase/client';
 import { downloadChunked } from '@/lib/purchase-order/chunks';
 import { previewKind } from '@/lib/purchase-order/preview';
+import { PrismKeyNotice, checkPrism, isKeyError, markPrismUnavailable } from '@/components/prism/usePrismStatus';
 import { checkRead, visualFileName, visualReadToXlsx, type VisualRead, type VisualRow } from '@/lib/erp/visual-order';
 
 export type VisualSource =
@@ -56,6 +57,8 @@ export default function VisualOrderReader({ source, onConvert, onClose }: {
   const kind = previewKind(name, source.kind === 'po' ? source.file.mime_type : source.file.type);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
+  /** AI 키 연결 전이면 읽지 않고 안내만 (2026-12-14) */
+  const [noKey, setNoKey] = useState(false);
   const [read, setRead] = useState<VisualRead | null>(null);
   const [meta, setMeta] = useState<{ cost: number; retried: boolean } | null>(null);
   const [showOriginal, setShowOriginal] = useState(true);
@@ -79,6 +82,8 @@ export default function VisualOrderReader({ source, onConvert, onClose }: {
     setBusy(true);
     setError('');
     try {
+      if (!(await checkPrism())) { setNoKey(true); return; }
+      setNoKey(false);
       const blob = await getBlob();
       let payload: unknown;
       if (kind === 'image') {
@@ -93,6 +98,7 @@ export default function VisualOrderReader({ source, onConvert, onClose }: {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
       const j = await res.json().catch(() => ({}));
+      if (!res.ok && isKeyError(j)) { markPrismUnavailable(); setNoKey(true); return; }
       if (!res.ok) throw new Error(j.error ?? 'DG 프리즘이 파일을 읽지 못했습니다.');
       if (!j.read?.readable) throw new Error('발주서 규격 표를 찾지 못했습니다. 표가 잘 보이게 다시 찍거나 엑셀로 받아 올리세요.');
       setRead(j.read);
@@ -144,6 +150,9 @@ export default function VisualOrderReader({ source, onConvert, onClose }: {
           <p className="flex items-center gap-2 rounded-xl bg-brand-50 px-4 py-3 text-sm font-medium text-brand-900">
             <Loader2 className="h-4 w-4 animate-spin" />DG 프리즘이 발주서 표를 읽고 있습니다 · 30초–2분 걸립니다
           </p>
+        )}
+        {noKey && !busy && (
+          <PrismKeyNotice detail="사진 · PDF 발주서는 DG 프리즘이 읽어야 해서 키를 연결한 뒤 이용할 수 있습니다. 엑셀 발주서는 지금도 그대로 변환됩니다." />
         )}
         {error && !busy && (
           <div className="space-y-2">

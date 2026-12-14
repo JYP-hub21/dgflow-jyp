@@ -9,6 +9,7 @@
  * AI 는 옮겨 적기만 한다. 옮겨 적은 수량이 문서 스스로 적은 소계 · 총계와 다르면 틀린 곳을 짚어 한 번 더 묻는다.
  * 키는 서버 환경변수 ANTHROPIC_API_KEY 에만 둔다.
  */
+import { aiKeyState, markAiKeyInvalid, AI_KEY_NOTICE } from '@/lib/ai/key-status';
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
@@ -80,9 +81,8 @@ export async function POST(request: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   if (!hasPermission(user, 'erp:generate')) return NextResponse.json({ error: '권한이 없습니다.' }, { status: 403 });
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return NextResponse.json({ error: 'AI 키가 설정되지 않았습니다. 서버 환경변수 ANTHROPIC_API_KEY 를 설정하세요.' }, { status: 503 });
-  }
+  // 키가 없거나 만료됐으면 오류 대신 안내 (2026-12-14 — 회사 키로 이관 전까지)
+  if (await aiKeyState() !== 'ok') return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
   const body = (await request.json().catch(() => null)) as Body | null;
   if (!body) return NextResponse.json({ error: '요청이 비어 있습니다.' }, { status: 400 });
   if (!allowRequest(user.id)) {
@@ -179,6 +179,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ read, check, retried, usage, cost_krw: estimateKrw(usage) });
   } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) {
+      markAiKeyInvalid();
+      return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
+    }
     const msg = e instanceof Error ? e.message : String(e);
     return NextResponse.json({ error: `DG 프리즘이 파일을 읽지 못했습니다: ${msg.slice(0, 200)}` }, { status: 502 });
   }

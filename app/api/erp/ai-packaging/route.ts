@@ -6,6 +6,7 @@
  * API 키는 서버 환경변수 ANTHROPIC_API_KEY 에만 둔다 (브라우저로 절대 보내지 않는다 · 저장소에 올리지 않는다).
  * 키가 없으면 503 으로 알리고 화면은 AI 없이 그대로 쓴다.
  */
+import { aiKeyState, markAiKeyInvalid, AI_KEY_NOTICE } from '@/lib/ai/key-status';
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
@@ -141,9 +142,8 @@ export async function POST(request: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   if (!hasPermission(user, 'erp:generate')) return NextResponse.json({ error: '권한이 없습니다.' }, { status: 403 });
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return NextResponse.json({ error: 'AI 키가 설정되지 않았습니다. 서버 환경변수 ANTHROPIC_API_KEY 를 설정하세요.' }, { status: 503 });
-  }
+  // 키가 없거나 만료됐으면 오류 대신 안내 (2026-12-14 — 회사 키로 이관 전까지)
+  if (await aiKeyState() !== 'ok') return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
 
   const body = (await request.json().catch(() => null)) as AiPackagingRequest | null;
   // 배포 전에 열어 둔 화면은 예전 모양(sheet_text)으로 보낸다 — 알아듣게 알려 준다 (2026-11-09 "발주서 내용이 비어 있습니다" 로 헷갈림)
@@ -250,7 +250,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ plan, usage, retried });
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) {
-      return NextResponse.json({ error: 'AI 키가 맞지 않습니다. ANTHROPIC_API_KEY 를 확인하세요.' }, { status: 502 });
+      markAiKeyInvalid();
+      return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
     }
     if (err instanceof Anthropic.RateLimitError) {
       return NextResponse.json({ error: 'AI 사용량 한도에 걸렸습니다. 잠시 뒤 다시 시도하세요.' }, { status: 429 });

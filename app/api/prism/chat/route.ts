@@ -10,6 +10,7 @@
  *
  * API 키는 서버 환경변수 ANTHROPIC_API_KEY 에만 둔다. 키가 없으면 503.
  */
+import { aiKeyState, markAiKeyInvalid, AI_KEY_NOTICE } from '@/lib/ai/key-status';
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
@@ -68,9 +69,8 @@ function allowRequest(userId: string, now = Date.now()): boolean {
 export async function POST(request: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return NextResponse.json({ error: 'AI 키가 설정되지 않았습니다. 서버 환경변수 ANTHROPIC_API_KEY 를 설정하세요.' }, { status: 503 });
-  }
+  // 키가 없거나 만료됐으면 오류 대신 안내 (2026-12-14 — 회사 키로 이관 전까지)
+  if (await aiKeyState() !== 'ok') return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
   const body = (await request.json().catch(() => null)) as PrismChatRequest | null;
   const bad = checkTurns(body?.turns);
   if (bad || !body) return NextResponse.json({ error: bad ?? '질문이 비어 있습니다.' }, { status: 400 });
@@ -153,7 +153,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ answer, krw: estimateKrw(usage) });
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) {
-      return NextResponse.json({ error: 'AI 키가 맞지 않습니다. ANTHROPIC_API_KEY 를 확인하세요.' }, { status: 502 });
+      markAiKeyInvalid();
+      return NextResponse.json({ error: AI_KEY_NOTICE, code: 'ai_key' }, { status: 503 });
     }
     if (err instanceof Anthropic.RateLimitError) {
       return NextResponse.json({ error: 'AI 사용량 한도에 걸렸습니다. 잠시 뒤 다시 시도하세요.' }, { status: 429 });
