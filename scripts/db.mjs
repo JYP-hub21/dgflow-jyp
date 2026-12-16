@@ -14,7 +14,7 @@
 import { config } from 'dotenv';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,11 @@ async function execSQL(sql) {
 // === DDL/DML: supabase db query (느리지만 모든 SQL 가능) ===
 function execDDL(sql) {
   try {
-    const result = execSync(`echo "${sql.replace(/"/g, '\\"')}" | npx supabase db query --linked`, {
+    // SQL 을 명령 글자열에 끼워 넣지 않고 표준입력으로 넘긴다 — 따옴표 · $ · ` 가 든 SQL 이 셸 명령으로 풀리지 않게.
+    // 명령과 인자는 고정값이다. 윈도우의 npx 는 배치 파일이라 셸을 거쳐야 실행된다.
+    const result = execFileSync('npx', ['supabase', 'db', 'query', '--linked'], {
+      input: sql,
+      shell: process.platform === 'win32',
       cwd: projectRoot,
       encoding: 'utf-8',
       timeout: 30000,

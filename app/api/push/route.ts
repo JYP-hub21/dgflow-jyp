@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
   const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint : '';
   const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh : '';
   const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth : '';
-  if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000 || !p256dh || !auth || p256dh.length > 300 || auth.length > 100) {
+  if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000 || !p256dh || !auth || p256dh.length > 300 || auth.length > 100) { // gitleaks:allow — 비밀키가 아니라 브라우저 구독 정보의 길이 검사
     return NextResponse.json({ error: '알림 구독 정보가 올바르지 않습니다.' }, { status: 400 });
   }
   const supabase = createServiceRoleClient();

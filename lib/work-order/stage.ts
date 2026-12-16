@@ -74,7 +74,7 @@ export async function syncWorkOrderStatus(supabase: SupabaseClient, workOrderId:
     items = itemRows;
     delivered = deliveredByItem(deliveries.logs);
   } catch (e) {
-    console.error(`작업의뢰서 ${workOrderId} 상태를 맞추지 못했습니다:`, e);
+    console.error('작업의뢰서 %s 상태를 맞추지 못했습니다:', workOrderId, e);
     return;
   }
   // MES 생산실적으로 만든 의뢰서는 이미 생산 · 출고가 끝난 지난 의뢰서라 '완료' 로 둔다 — 수량을 고치거나 납품을 적어도

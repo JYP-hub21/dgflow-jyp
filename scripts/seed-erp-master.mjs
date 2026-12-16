@@ -10,6 +10,7 @@ import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
+import * as fs from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(__dirname, '..', '.env.local') });
@@ -20,6 +21,7 @@ const supabase = createClient(
 );
 
 // ── 엑셀 읽기 ──
+XLSX.set_fs(fs); // SheetJS 0.20 의 ESM 판은 파일 도구를 알려 줘야 readFile 이 된다
 const wb = XLSX.readFile(resolve(__dirname, '../data/1. 발주서 관련/2. 규격정리 파일/거래처 현장 품목명 목록.xlsx'));
 const ws = wb.Sheets['ERP'];
 const rawRows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
@@ -77,7 +79,7 @@ async function seedCustomers() {
         .from('dgflow_customers')
         .update({ name: newName, short_name: makeShortName(newName), updated_at: new Date().toISOString() })
         .eq('id', old.id);
-      if (error) console.error(`  수정 실패: ${old.name} → ${newName}`, error.message);
+      if (error) console.error('  수정 실패: %s → %s', old.name, newName, error.message);
       else console.log(`  수정: ${old.name} → ${newName}`);
       existingNames.delete(old.name);
       existingNames.add(newName);
@@ -105,11 +107,11 @@ async function seedCustomers() {
     const batch = newCustomers.slice(i, i + 50);
     const { error } = await supabase.from('dgflow_customers').insert(batch);
     if (error) {
-      console.error(`  배치 ${i} 실패:`, error.message);
+      console.error('  배치 %d 실패:', i, error.message);
       // 개별 삽입 시도
       for (const c of batch) {
         const { error: e2 } = await supabase.from('dgflow_customers').insert(c);
-        if (e2) console.error(`    ${c.name} 실패:`, e2.message);
+        if (e2) console.error('    %s 실패:', c.name, e2.message);
       }
     }
   }
@@ -177,10 +179,10 @@ async function seedSites() {
     const batch = newSites.slice(i, i + 50);
     const { error } = await supabase.from('dgflow_sites').insert(batch);
     if (error) {
-      console.error(`  배치 ${i} 실패:`, error.message);
+      console.error('  배치 %d 실패:', i, error.message);
       for (const s of batch) {
         const { error: e2 } = await supabase.from('dgflow_sites').insert(s);
-        if (e2) console.error(`    ${s.site_name} 실패:`, e2.message);
+        if (e2) console.error('    %s 실패:', s.site_name, e2.message);
       }
     }
   }
@@ -246,10 +248,10 @@ async function seedProducts() {
     const batch = newProducts.slice(i, i + 50);
     const { error } = await supabase.from('dgflow_products').insert(batch);
     if (error) {
-      console.error(`  배치 ${i} 실패:`, error.message);
+      console.error('  배치 %d 실패:', i, error.message);
       for (const p of batch) {
         const { error: e2 } = await supabase.from('dgflow_products').insert(p);
-        if (e2) console.error(`    ${p.erp_name} 실패:`, e2.message);
+        if (e2) console.error('    %s 실패:', p.erp_name, e2.message);
       }
     }
   }

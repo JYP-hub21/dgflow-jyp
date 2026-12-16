@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import "./shadcn-tailwind.css";
 
 /* 어두운 테마는 .dark 를 붙였을 때만 — 앱은 밝은 화면 하나라, 브라우저가 다크 모드여도 입력칸 · 버튼만 회색이 되지 않게 */
 @custom-variant dark (&:is(.dark *));
