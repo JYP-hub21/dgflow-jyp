@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchMesItems, type PlanItemRef } from '@/lib/production/mes-orders';
+import { fullerRemark, matchMesItems, type PlanItemRef } from '@/lib/production/mes-orders';
 
 /**
  * MES 품목 → 작업의뢰서 품목 짝짓기 (2026-12-14 김태윤 이사님 "계획과 실적이 2중으로 잡힌다").
@@ -71,5 +71,29 @@ describe('MES 품목은 번호가 아니라 가로 · 세로로 붙인다 (match
     const p = [plan('turned', 1, 'A', 1200, 800), plan('same', 2, 'A', 800, 1200)];
     expect(matchMesItems(p, [mes(1, 'A', 800, 1200)]).match.get(1)?.id).toBe('same');
     expect(matchMesItems([plan('turned', 1, 'A', 1200, 800)], [mes(1, 'A', 800, 1200)]).match.get(1)?.id).toBe('turned');
+  });
+});
+
+describe('잘린 계획 비고 → 실적의 전체 비고 (fullerRemark, 2026-12-18 이사님 "계획 비고는 일부만 잘려 있다")', () => {
+  it('계획 비고가 실적 비고의 앞부분이면 실적 비고', () => {
+    expect(fullerRemark('104동', '104동 804호 거실SL-內 (시공후 파손)')).toBe('104동 804호 거실SL-內 (시공후 파손)');
+    expect(fullerRemark('303호침실1 (외', '303호침실1 (외부창)')).toBe('303호침실1 (외부창)');
+  });
+  it("MES 동 칸은 끝에 '동' 을 붙여 둔 것도 있다 — 떼고 앞부분이면 실적 비고", () => {
+    expect(fullerRemark('샘플세대 84A타입동', '샘플세대 84A타입 8동 202호,203호안방분합')).toBe('샘플세대 84A타입 8동 202호,203호안방분합');
+  });
+  it('넓히기만 한다 — 비었거나 · 같거나 · 다르거나 · 실적이 더 짧으면 그대로', () => {
+    expect(fullerRemark('', '104동 804호')).toBeNull();
+    expect(fullerRemark('104동', '')).toBeNull();
+    expect(fullerRemark('104동 804호', '104동 804호')).toBeNull();
+    expect(fullerRemark('105동', '104동 804호')).toBeNull();
+    expect(fullerRemark('104동 804호 거실', '104동')).toBeNull();
+    expect(fullerRemark('동', '동측 창')).toBe('동측 창');
+  });
+  it('잘린 비고로도 같은 규격 품목 가운데 맞는 것을 고른다', () => {
+    const p = [plan('a', 1, '5CL+12A+5로이', 1000, 2000, '101동'), plan('b', 2, '5CL+12A+5로이', 1000, 2000, '102동')];
+    const r = matchMesItems(p, [mes(1, '22T 5CL+12A+5로이', 1000, 2000, '102동 1203호 거실'), mes(2, '22T 5CL+12A+5로이', 1000, 2000, '101동 803호 거실')]);
+    expect(r.match.get(1)?.id).toBe('b');
+    expect(r.match.get(2)?.id).toBe('a');
   });
 });

@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { openXlsx, serialToIsoDate, type CellValue } from '@/lib/excel/xlsx-rows';
 import {
-  MAX_FILL_GAP, MesCollector, dailyTotals, groupPieces, groupQty, minutesOfDay, normalizeWorkOrderNumber, parseLine, shiftOf, toIsoDate,
-  type MesGroup,
+  MAX_FILL_GAP, MesCollector, dailyTotals, groupPieces, groupQty, mesLookupNumbers, mesOrderKey, minutesOfDay, normalizeWorkOrderNumber,
+  parseLine, resolveMesOrders, shiftOf, toIsoDate, type MesGroup,
 } from '@/lib/production/mes';
-import { mesToLog, netDailyTotals, toMesRow, withoutManualOverlap } from '@/lib/production/mes-db';
+import { hasOrderFor, mesToLog, netDailyTotals, toMesRow, withoutManualOverlap } from '@/lib/production/mes-db';
 import { planMesItems, type MesItemRow } from '@/lib/production/mes-items';
 import { isMesOrder, logArea, missingNos, otherKey, planMesOrders, planMesReupload, planOtherOrderMes, systemProductName, type MesOrderLog, type MesSeenRow } from '@/lib/production/mes-orders';
 import { planRevision } from '@/lib/work-order/revise';
@@ -22,6 +22,7 @@ describe('의뢰번호 · 라인 · 날짜 읽기', () => {
   it('의뢰번호를 시스템 꼴로', () => {
     expect(normalizeWorkOrderNumber('26-2573')).toBe('26-2573');
     expect(normalizeWorkOrderNumber('2026-0388')).toBe('26-0388');
+    expect(normalizeWorkOrderNumber('026-1955')).toBe('26-1955');
     expect(normalizeWorkOrderNumber(' 26-2463★')).toBe('26-2463');
     expect(normalizeWorkOrderNumber('')).toBeNull();
     expect(normalizeWorkOrderNumber('ABC')).toBeNull();
@@ -50,7 +51,7 @@ describe('MES 줄 모으기', () => {
     c.add(HEAD, 2);
     c.add(row('KCN1', '26-2573', 1, '2-LINE'), 3);
     c.add(row('KCN1', '26-2573', 1, '2-LINE'), 4); // 같은 바코드
-    c.add(row('KCN2', '2026-2573', 1, '2-LINE'), 5);
+    c.add(row('KCN2', '2026-2573', 1, '2-LINE'), 5); // 적힌 그대로 — 26-2573 과 따로 등록된 번호(2026-12-18)
     c.add([], 6);
     c.add([false, '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', 46317], 7); // 수식만 남은 빈 줄
     c.add(row('KCN3', '', 2, '1-LINE'), 8);
@@ -59,7 +60,7 @@ describe('MES 줄 모으기', () => {
     const r = c.result('Data');
     expect(c.headerFound).toBe(true);
     expect(r.pieces.map(p => [p.wo, p.no, p.date, p.line])).toEqual([
-      ['26-2573', 1, '2026-10-22', 2], ['26-2573', 1, '2026-10-22', 2], ['26-2573', 3, '2026-10-22', 1],
+      ['26-2573', 1, '2026-10-22', 2], ['2026-2573', 1, '2026-10-22', 2], ['26-2573', 3, '2026-10-22', 1],
     ]);
     expect(r.duplicates).toBe(1);
     expect(r.skipped.map(x => [x.reason.slice(0, 9), x.count, x.rows])).toEqual([
@@ -74,6 +75,73 @@ describe('MES 줄 모으기', () => {
     c.add(['일자', '의뢰번호', '품명'], 1);
     expect(c.headerFound).toBe(false);
     expect(c.missingColumns()).toEqual(['NO.', '라인']);
+  });
+});
+
+describe('의뢰번호는 MES 에 적힌 그대로 — 2026-0388 · 026-1955 는 26- 과 따로 (2026-12-18 계획 · 실적 파일 대조)', () => {
+  it('열쇠 — 띄어쓰기 · ★ 만 뗀다', () => {
+    expect(mesOrderKey('26-0388')).toBe('26-0388');
+    expect(mesOrderKey('2026-0388')).toBe('2026-0388');
+    expect(mesOrderKey(' 026-1955 ')).toBe('026-1955');
+    expect(mesOrderKey('2026-2452★')).toBe('2026-2452');
+    expect(mesOrderKey('★26-2580')).toBe('26-2580');
+    expect(mesOrderKey('.26-0570')).toBe('.26-0570');
+    expect(mesOrderKey('')).toBeNull();
+    expect(mesOrderKey(0)).toBeNull();
+    expect(mesOrderKey('ABC')).toBeNull();
+    expect(mesOrderKey(262573)).toBeNull();
+  });
+
+  it('붙일 작업의뢰서 — 적힌 그대로의 의뢰서가 먼저, 없으면 26- 꼴 의뢰서(ERP 목록 · PDF 로 올린 것)', () => {
+    const existing = new Set(['26-0388', '2026-0388', '26-1955']);
+    const m = resolveMesOrders(['2026-0388', '26-0388', '026-1955', '2026-1955', '25-2875', '2025-2629'], existing);
+    expect([...m]).toEqual([['2026-0388', '2026-0388'], ['26-0388', '26-0388'], ['026-1955', '26-1955'], ['2026-1955', '26-1955']]);
+    expect(mesLookupNumbers(['2026-0388', '26-0388', '026-1955'])).toEqual(['2026-0388', '26-0388', '026-1955', '26-1955']);
+  });
+
+  it('같은 숫자의 두 번호는 같은 날 · 호기 · NO 라도 따로 묶는다 — MES 실적 표에서 한 줄이 다른 줄을 덮지 않게', () => {
+    const c = new MesCollector();
+    c.add(HEAD, 1);
+    c.add(row('A1', '26-0385', 1, '1-LINE'), 2);
+    c.add(row('A2', '2026-0385', 1, '1-LINE'), 3);
+    c.add(row('A3', '2026-0385', 1, '1-LINE'), 4);
+    c.add(row('A4', '026-1955', 1, '1-LINE'), 5); // 예전에는 알아보지 못해 건너뛰었다
+    const r = c.result('Data');
+    expect(r.skipped).toEqual([]);
+    const { groups } = groupPieces(r.pieces);
+    expect(groups.map(g => [g.wo, g.no, groupQty(g)])).toEqual([['026-1955', 1, 1], ['2026-0385', 1, 2], ['26-0385', 1, 1]]);
+  });
+
+  it('생산일지 — 붙는 작업의뢰서가 있는 MES 번호의 줄은 뺀다(적힌 그대로든 26- 꼴이든), 없으면 남긴다', () => {
+    const g: MesGroup = { wo: '2026-0388', no: 1, date: '2026-03-30', line: 1, shift: 'day', scanned: 3, filled: 0, product: 'A', width: 304, height: 967, customer: '', site: '', remark: '' };
+    const rows = [toMesRow(g)];
+    expect(withoutManualOverlap(rows, [], new Set(['2026-0388']))).toHaveLength(0);
+    expect(withoutManualOverlap(rows, [], new Set(['26-0388']))).toHaveLength(0);
+    expect(withoutManualOverlap(rows, [], new Set(['26-0389']))).toHaveLength(1);
+    expect(hasOrderFor(new Set(['26-1955']), '026-1955')).toBe(true);
+    expect(hasOrderFor(undefined, '26-1955')).toBe(false);
+    expect(netDailyTotals([{ production_date: '2026-03-30', work_order_number: '2026-0388', quantity: 3, area_m2: 1 }], [], new Set(['26-0388']))).toEqual([]);
+  });
+
+  it('새 실적 파일 꼴(Back 시트: 일자 · NO. · 라인 · 수량, 바코드 · 시각 칸 없음)을 읽는다 — 전부 주간, 수량은 수량 칸', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['일자', '의뢰번호', '거래처', '현장', 'NO.', '품명', '가로', '세로', '비고', '라인', ' 수량', ' 평수', '분류', 'YY', 'MM'],
+      ['2026-01-02', '25-2875', '우미건설(주)d', '울산다운', 1, '5newGNh/s+12A+5로이h/s', 1716, 1817, '84B 10동3라인(1~10층) 거실 외부 대창', '2-LINE', 10, 340, '실적', '2026', '01'],
+      ['2026-03-30', '2026-0388', '(주)태영건설c', '메디컬', 3, '5CL+12A+5로이', 304, 967, 0, '1-LINE', 2, 7, '실적', '2026', '03'],
+      ['2026-09-01', '026-1955', '우미건설(주)e', '남원주', 1, '5CL+12A+5로이', 760, 1820, '3동', '1-LINE', 20, 40, '실적', '2026', '09'],
+    ]), 'Back');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    const r = await parseMesBytes(bytes.buffer as ArrayBuffer, 'MES 생산실적.xlsx');
+    expect(r.sheet).toBe('Back');
+    expect(r.skipped).toEqual([]);
+    expect(r.pieces.map(x => [x.wo, x.no, x.date, x.line, x.shift, x.qty, x.pid, x.remark])).toEqual([
+      ['25-2875', 1, '2026-01-02', 2, 'day', 10, '', '84B 10동3라인(1~10층) 거실 외부 대창'],
+      ['2026-0388', 3, '2026-03-30', 1, 'day', 2, '', ''],
+      ['026-1955', 1, '2026-09-01', 1, 'day', 20, '', '3동'],
+    ]);
+    // 바코드가 없으니 번호 사이 채움도 없다 — 찍힌 장수 그대로
+    expect(groupPieces(r.pieces).groups.map(g => g.filled)).toEqual([0, 0, 0]);
   });
 });
 

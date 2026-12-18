@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { expectedArea } from '@/lib/work-order/verify';
 import { isMissingTable } from './bokcheung-store';
 import type { ProductionLogRow } from './daily-report';
-import { MES_TABLE, groupQty, type MesGroup } from './mes';
+import { MES_TABLE, groupQty, normalizeWorkOrderNumber, type MesGroup } from './mes';
 import { fetchAll } from '@/lib/supabase/fetch-all';
 
 /**
@@ -89,7 +89,18 @@ export function withoutManualOverlap(
   mes: MesRow[], manual: Pick<ProductionLogRow, 'work_order_number' | 'production_date'>[], inSystem?: ReadonlySet<string>,
 ): MesRow[] {
   const taken = new Set(manual.map(l => `${l.work_order_number}|${l.production_date}`));
-  return mes.filter(r => !inSystem?.has(r.work_order_number) && !taken.has(`${r.work_order_number}|${r.production_date}`));
+  return mes.filter(r => !hasOrderFor(inSystem, r.work_order_number) && !taken.has(`${r.work_order_number}|${r.production_date}`));
+}
+
+/**
+ * 이 MES 의뢰번호(적힌 그대로)의 생산이 작업의뢰서에 붙는가 — 적힌 그대로의 의뢰서가 있거나, 없어도 26- 꼴 의뢰서가 있으면 붙는다
+ * (MES 가져오기의 resolveMesOrders 와 같은 규칙). 붙는 번호의 MES 줄은 생산일지에서 빼야 두 번 세지 않는다.
+ */
+export function hasOrderFor(inSystem: ReadonlySet<string> | undefined, wo: string): boolean {
+  if (!inSystem) return false;
+  if (inSystem.has(wo)) return true;
+  const short = normalizeWorkOrderNumber(wo);
+  return !!short && inSystem.has(short);
 }
 
 /** 시스템에 작업의뢰서가 있는 의뢰번호 전부 — 생산일지가 이 번호의 MES 줄을 쓰지 않게(생산 기록을 쓴다) */
@@ -133,7 +144,7 @@ export function netDailyTotals(
   const taken = new Set(manual.map(l => `${l.work_order_number}|${l.production_date}`));
   const byDate = new Map<string, { quantity: number; area_m2: number }>();
   for (const r of mes) {
-    if (inSystem?.has(r.work_order_number) || taken.has(`${r.work_order_number}|${r.production_date}`)) continue;
+    if (hasOrderFor(inSystem, r.work_order_number) || taken.has(`${r.work_order_number}|${r.production_date}`)) continue;
     const t = byDate.get(r.production_date) ?? { quantity: 0, area_m2: 0 };
     t.quantity += Number(r.quantity) || 0;
     t.area_m2 += Number(r.area_m2) || 0;

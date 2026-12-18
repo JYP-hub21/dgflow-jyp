@@ -65,7 +65,7 @@ export const SHIFT_TEXT: Record<MesShift, string> = { day: '주간', night: '야
 export interface MesPiece {
   /** 바코드 "KCI02908" (없으면 빈 글자) */
   pid: string;
-  /** 시스템 의뢰번호 꼴 "26-2573" */
+  /** MES 의뢰번호 적힌 그대로 "26-2573" · "2026-0388" (띄어쓰기 · ★ 만 뗌, mesOrderKey) */
   wo: string;
   no: number;
   /** 생산일 YYYY-MM-DD */
@@ -146,12 +146,56 @@ export function mesMissingColumns(row: unknown[]): string[] {
   return miss;
 }
 
-/** "26-2573" · "2026-0388" · "26-2463★" → "26-2573" 꼴. 알아볼 수 없으면 null */
+/**
+ * "26-2573" · "2026-0388" · "026-1955" · "26-2463★" → "26-2573" 꼴. 알아볼 수 없으면 null.
+ * 이제는 **붙일 작업의뢰서를 찾을 때 두 번째로** 쓴다 — 먼저 적힌 그대로(mesOrderKey)의 의뢰서를 찾고, 없으면 이 꼴의 의뢰서
+ * (ERP 목록 · 작업의뢰서 PDF 로 올린 26- 꼴)에 붙인다(resolveMesOrders).
+ */
 export function normalizeWorkOrderNumber(raw: unknown): string | null {
   const s = String(raw ?? '').trim().replace(/[^\d-]/g, '');
-  const long = /^20(\d{2})-(\d{1,5})$/.exec(s);
+  const long = /^(?:20|0)(\d{2})-(\d{1,5})$/.exec(s);
   if (long) return `${long[1]}-${long[2]}`;
   return /^\d{2}-\d{1,5}$/.test(s) ? s : null;
+}
+
+/**
+ * MES 의뢰번호를 적힌 그대로 쓰는 열쇠 — 띄어쓰기 · ★ 만 뗀다. 의뢰번호 꼴(숫자 2–4자리-숫자)이 안 보이면 null.
+ *
+ * 2026-12-18 김태윤 이사님 MES 생산계획 · 생산실적 파일 대조: '26-0388' · '2026-0388' · '026-0388' 은 MES 에 **따로 등록된** 것이다.
+ *  - 같은 숫자의 '2026-' · '26-' 둘 다 있는 것 162개 — 거래처가 같은 것 157개, 2026- 쪽 등록이 늦은 것 149개, 품목 내용이 똑같은 것은 13개뿐.
+ *  - 실적은 그 꼴 그대로 붙어 있다 — 2026- 쪽에만 실적이 있는 것 108개, 26- 쪽에만 4개, 둘 다 21개.
+ *  - 적힌 그대로 짝지으면 계획이 있는 의뢰번호의 실적 품목 23,704개 중 23,703개가 같은 규격 계획 품목에 붙고 넘치는 장수가 없다.
+ *    '26-' 로 합치면 두 등록의 품목이 한 의뢰서에 겹쳐 같은 의뢰번호 · 순서에 내용이 다른 품목이 76곳 → 1,232곳으로 늘고 계획을 넘는 실적이 생긴다.
+ *    실적만 '26-' 로 바꾸고 계획은 적힌 그대로 두면(예전 규칙) 붙지 않는 실적 품목이 366개다. 그래서 계획 · 실적 모두 적힌 그대로 짝짓는다.
+ */
+export function mesOrderKey(raw: unknown): string | null {
+  const s = String(raw ?? '').replace(/[\s★☆]/g, '');
+  return /\d{2,4}-\d/.test(s) ? s : null;
+}
+
+/**
+ * MES 의뢰번호(적힌 그대로) → 붙일 작업의뢰서 번호. 적힌 그대로의 의뢰서가 먼저, 없으면 26- 꼴(normalizeWorkOrderNumber).
+ * existing 은 시스템에 있는 작업의뢰서 번호. 둘 다 없으면 넣지 않는다(맵에 없음).
+ */
+export function resolveMesOrders(keys: Iterable<string>, existing: ReadonlySet<string>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const key of keys) {
+    if (existing.has(key)) { out.set(key, key); continue; }
+    const short = normalizeWorkOrderNumber(key);
+    if (short && existing.has(short)) out.set(key, short);
+  }
+  return out;
+}
+
+/** 작업의뢰서를 찾을 때 물어볼 번호들 — 적힌 그대로와 26- 꼴 */
+export function mesLookupNumbers(keys: Iterable<string>): string[] {
+  const set = new Set<string>();
+  for (const key of keys) {
+    set.add(key);
+    const short = normalizeWorkOrderNumber(key);
+    if (short) set.add(short);
+  }
+  return [...set];
 }
 
 /** "1-LINE" · "2-LINE" · "1호기" → 1 · 2. 모르면 0 */
@@ -225,7 +269,8 @@ export class MesCollector {
     const pid = text(at('pid'));
     // 바코드도 의뢰번호도 없는 줄은 빈 줄이다 (Data 시트 아래쪽에 수식만 남은 빈 줄이 18만 개 있다)
     if (!text(rawWo) && !pid) return;
-    const wo = normalizeWorkOrderNumber(rawWo);
+    // 적힌 그대로 — '2026-0388' 을 '26-0388' 로 바꾸지 않는다(mesOrderKey). 붙일 때 그 의뢰서가 없으면 26- 꼴에 붙는다
+    const wo = mesOrderKey(rawWo);
     if (!wo) { this.skip(`의뢰번호를 알아볼 수 없음 (${text(rawWo) || '빈칸'})`, rowNumber); return; }
     const no = int(at('no'));
     if (!Number.isInteger(no) || no <= 0) { this.skip('NO. 가 비었거나 숫자가 아님', rowNumber); return; }

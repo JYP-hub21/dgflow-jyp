@@ -234,6 +234,19 @@ export function logArea(item: Pick<MesOrderItem, 'width_mm' | 'height_mm' | 'qua
   return area(item.width_mm, item.height_mm, qty);
 }
 
+/**
+ * 계획 품목 비고가 MES 실적 비고의 잘린 앞부분이면 실적의 전체 비고 — 아니면 null (2026-12-18 이사님: "계획 파일의 비고는 일부만 잘려 들어가 있다").
+ * MES 생산계획의 '동' 칸은 비고 앞 몇 글자이고, 끝에 '동' 을 붙여 둔 것도 있다("샘플세대 84A타입동" ← "샘플세대 84A타입 8동 202호…").
+ * 넓히기만 한다 — 계획 비고가 비었거나, 실적 비고와 앞부분이 다르거나, 이미 같으면 손대지 않는다(사람이 고친 비고를 덮지 않게).
+ */
+export function fullerRemark(planRemark: string | null | undefined, mesRemark: string | null | undefined): string | null {
+  const p = (planRemark ?? '').trim(), m = (mesRemark ?? '').trim();
+  if (!p || !m || m.length <= p.length) return null;
+  if (m.startsWith(p)) return m;
+  const cut = p.replace(/동$/, '');
+  return cut.length >= 2 && cut !== p && m.startsWith(cut) ? m : null;
+}
+
 /** 작업의뢰서(작업계획서) 품목 — MES 를 붙일 자리 */
 export interface PlanItemRef {
   id: string;

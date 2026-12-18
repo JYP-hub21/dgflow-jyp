@@ -45,7 +45,7 @@ const C_SCANNED = 'var(--brand-600)';
 const C_FILLED = 'color-mix(in srgb, var(--brand-600) 35%, white)';
 
 interface Missing { wo: string; no?: number; width?: number; height?: number; quantity: number }
-interface ImportResult { orders: number; logs: number; attachedQty: number; missingOrders: Missing[]; missingItems: Missing[]; manualKept: number; cappedQty: number }
+interface ImportResult { orders: number; logs: number; attachedQty: number; missingOrders: Missing[]; missingItems: Missing[]; manualKept: number; cappedQty: number; remarksFilled: number }
 
 interface Stored { days: number; from: string | null; to: string | null; quantity: number; lastImport: { imported_at: string; source_file: string | null } | null; table: boolean }
 
@@ -194,7 +194,7 @@ export default function MesImportPage() {
 
     setProgress({ done: 0, total: steps });
     setError('');
-    const sum: ImportResult = { orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0 };
+    const sum: ImportResult = { orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0, remarksFilled: 0 };
     let step = 0;
     try {
       // 의뢰번호 묶음마다 한 번 — 서버가 작업의뢰서 · 생산 기록을 먼저 넣고, 기간 안의 줄을 MES 실적 표에 적는다
@@ -212,6 +212,7 @@ export default function MesImportPage() {
         sum.missingItems.push(...(body.missingItems ?? []));
         sum.manualKept += body.manualKept ?? 0;
         sum.cappedQty += body.cappedQty ?? 0;
+        sum.remarksFilled += body.remarksFilled ?? 0;
         setProgress({ done: ++step, total: steps });
       }
       setResult(sum);
@@ -396,6 +397,7 @@ export default function MesImportPage() {
                       작업의뢰서 {result.orders.toLocaleString()}건에 생산 {result.attachedQty.toLocaleString()}조(기록 {result.logs.toLocaleString()}줄)를 붙였습니다.
                       {result.manualKept > 0 && ` 생산이 이미 들어가 있던 품목(손 입력 · 출고 수량으로 생산 처리) ${result.manualKept.toLocaleString()}개는 그대로 두었습니다.`}
                       {result.cappedQty > 0 && ` 의뢰 수량을 넘는 ${result.cappedQty.toLocaleString()}조는 넣지 않았습니다.`}
+                      {result.remarksFilled > 0 && ` 잘려 있던 품목 비고 ${result.remarksFilled.toLocaleString()}개는 실적의 전체 비고로 채웠습니다.`}
                     </span>
                     <span className="ml-auto flex gap-1.5">
                       <Link href="/production" className={buttonVariants({ variant: 'outline', size: 'sm' })}>생산 현황</Link>

@@ -28,6 +28,8 @@ import {
  *
  * 2026-11-13 회의: "완료로 보관하면 생산은 완료되는데 납품은 남는다" → 출고 수량을 납품 기록으로도 남길지 고르고,
  * "중간에 몇 개만 진행 중으로" → 잔여가 남은 의뢰서는 목록에서 하나씩 완료 / 진행 중을 바꿀 수 있다.
+ * 2026-12-18 이사님: MES 생산계획 엑셀(품목명 · 순서 · 합계 : 수량 · 작업시작일 · 동)도 이 화면으로 올린다 — 읽는 규칙은 lib/work-order/erp-list.ts.
+ * 피벗에서 겹친 같은 품목 줄은 한 번만 넣고, 같은 순서인데 내용이 다른 줄 · 26-0001 꼴이 아닌 의뢰번호는 미리보기에서 알린다.
  */
 const BATCH = 40;
 const PREVIEW_ROWS = 50;
@@ -72,7 +74,7 @@ export default function ImportWorkOrdersPage() {
         const p = parseErpOrderList(rows);
         if (!best || p.itemCount > best.itemCount) best = p;
       }
-      if (!best || best.headerRow === 0) throw new Error('의뢰번호 · 품명 칸이 있는 표를 찾지 못했습니다. ERP 작업의뢰서 목록 엑셀인지 확인하세요.');
+      if (!best || best.headerRow === 0) throw new Error('의뢰번호 · 품명(품목명) 칸이 있는 표를 찾지 못했습니다. ERP 작업의뢰서 목록이나 MES 생산계획 엑셀인지 확인하세요.');
       if (best.missingColumns.length > 0) throw new Error(`필요한 칸이 없습니다: ${best.missingColumns.join(', ')}`);
       if (best.orders.length === 0) throw new Error('가져올 작업의뢰서가 없습니다.');
       setParsed(best);
@@ -161,7 +163,7 @@ export default function ImportWorkOrdersPage() {
       <PageHeader
         back={{ href: '/work-orders/receive', label: '작업의뢰서 등록' }}
         title="지난 작업의뢰서 가져오기"
-        description="ERP 에서 출력한 작업의뢰서 목록 엑셀(한 줄에 품목 하나)을 업로드하면 의뢰번호별로 묶어 일괄 등록합니다. 파일을 선택하면 먼저 미리보기를 표시하고, 확인 후 등록합니다."
+        description="ERP 작업의뢰서 목록이나 MES 생산계획 엑셀(한 줄에 품목 하나)을 업로드하면 의뢰번호별로 묶어 일괄 등록합니다. 파일을 선택하면 먼저 미리보기를 표시하고, 확인 후 등록합니다."
       />
 
       {/* 1. 파일 — 카드에 끌어다 놓아도 된다 */}
@@ -171,7 +173,7 @@ export default function ImportWorkOrdersPage() {
             <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-800"><FileSpreadsheet className="h-5 w-5" /></span>
             <div>
               <p className="font-semibold">{fileName || 'ERP 작업의뢰서 목록 엑셀'}</p>
-              <p className="text-xs text-muted-foreground">xlsx · xls · csv — 의뢰번호 · 품명 · 가로규격 · 세로규격 · 주문수량 칸이 있어야 합니다</p>
+              <p className="text-xs text-muted-foreground">xlsx · xls · csv — 의뢰번호 · 품명(품목명) · 가로 · 세로 · 수량(주문수량 · 합계 : 수량) 칸이 있어야 합니다</p>
               <p className="mt-0.5 text-xs font-medium text-brand-800">{dragging ? '여기에 놓으세요' : '파일을 이 영역에 끌어다 놓아도 됩니다'}</p>
             </div>
           </div>
@@ -202,6 +204,31 @@ export default function ImportWorkOrdersPage() {
               <ul className="mt-2 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs text-muted-foreground">
                 {parsed.skipped.slice(0, 200).map(s => <li key={s.row}>엑셀 {s.row}행 · {s.reason}</li>)}
               </ul>
+            </details>
+          )}
+          {parsed.duplicates.length > 0 && (
+            <details className="rounded-lg border bg-muted/40 px-4 py-2.5 text-sm">
+              <summary className="cursor-pointer font-semibold">같은 품목이 두 번 나온 줄 {parsed.duplicates.length}개 — 한 번만 넣습니다</summary>
+              <p className="mt-1 break-keep text-xs text-muted-foreground">의뢰번호 · 순서 · 품명 · 규격 · 수량 · 비고가 앞 줄과 같고 거래처 이름이나 날짜만 다른 줄입니다(피벗에서 겹친 줄). 두 번 넣으면 수량이 두 배가 됩니다.</p>
+              <ul className="mt-2 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs text-muted-foreground">
+                {parsed.duplicates.slice(0, 200).map(d => <li key={d.row}>엑셀 {d.row}행 = {d.sameAs}행 · {d.work_order_number} 순서 {d.no}</li>)}
+              </ul>
+            </details>
+          )}
+          {parsed.conflicts.length > 0 && (
+            <details className="rounded-lg border border-warning/40 bg-warning-50 px-4 py-2.5 text-sm">
+              <summary className="cursor-pointer font-semibold">같은 순서인데 내용이 다른 품목 {parsed.conflicts.length}곳 — 둘 다 넣습니다, 확인이 필요합니다</summary>
+              <p className="mt-1 break-keep text-xs text-muted-foreground">같은 의뢰번호 · 순서에 품명 · 규격 · 수량이 다른 줄이 있습니다. 다른 유리일 수도, 다시 계획하며 바뀐 것일 수도 있어 둘 다 넣습니다. 바뀐 계획이면 등록 뒤 앞의 품목을 지워 주세요.</p>
+              <ul className="mt-2 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs text-muted-foreground">
+                {parsed.conflicts.slice(0, 200).map(c => <li key={`${c.work_order_number}|${c.no}`}>{c.work_order_number} 순서 {c.no} · 엑셀 {c.rows.join(' · ')}행</li>)}
+              </ul>
+            </details>
+          )}
+          {parsed.unusualNumbers.length > 0 && (
+            <details className="rounded-lg border bg-muted/40 px-4 py-2.5 text-sm">
+              <summary className="cursor-pointer font-semibold">26-0001 꼴이 아닌 의뢰번호 {parsed.unusualNumbers.length}건 — 적힌 그대로 따로 넣습니다</summary>
+              <p className="mt-1 break-keep text-xs text-muted-foreground">2026-0388 · 026-1955 처럼 적힌 번호는 MES 에 26-0388 과 따로 등록된 것이라 합치지 않습니다. MES 생산실적도 같은 번호로 붙습니다.</p>
+              <p className="tabular mt-2 max-h-32 overflow-y-auto break-all text-xs text-muted-foreground">{parsed.unusualNumbers.join(', ')}</p>
             </details>
           )}
 

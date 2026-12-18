@@ -5,9 +5,9 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { isIsoDate } from '@/lib/production/daily-report';
 import { isMissingTable } from '@/lib/production/bokcheung-store';
 import { fetchMesDailyTotals, toMesRow } from '@/lib/production/mes-db';
-import { MES_COMMIT_ENABLED, MES_TABLE, normalizeWorkOrderNumber, type MesGroup } from '@/lib/production/mes';
+import { MES_COMMIT_ENABLED, MES_TABLE, mesLookupNumbers, mesOrderKey, resolveMesOrders, type MesGroup } from '@/lib/production/mes';
 import {
-  logArea, matchMesItems, otherKey, planMesOrders, planOtherOrderMes, type MesOrderLog, type PlanItemRef,
+  fullerRemark, logArea, matchMesItems, otherKey, planMesOrders, planOtherOrderMes, type MesOrderLog, type PlanItemRef,
 } from '@/lib/production/mes-orders';
 
 /** MES 가져오기가 넣은 생산 기록의 비고 — 손 입력과 가른다 */
@@ -24,7 +24,8 @@ const MAX_ORDER_GROUPS = 8000;
  * MES 생산실적 → 이미 올린 작업의뢰서에 생산 기록 · MES 실적 표 (lib/production/mes.ts · mes-db.ts · mes-orders.ts).
  *
  *   GET                                   → 지금 표에 들어 있는 MES 실적 (기간 · 장수 · 마지막 등록)
- *   POST { mode: 'check', numbers }       → 그 의뢰번호 가운데 작업의뢰서가 있는 것 (올리기 전 미리보기)
+ *   POST { mode: 'check', numbers }       → 그 의뢰번호 가운데 붙일 작업의뢰서가 있는 것 (올리기 전 미리보기)
+ *        의뢰번호는 MES 에 적힌 그대로(mesOrderKey) — '2026-0388' 은 그 번호의 의뢰서가 먼저, 없으면 '26-0388' 의뢰서(resolveMesOrders, 2026-12-18)
  *   POST { mode: 'clear', from, to }      → 그 기간 MES 실적을 지운다
  *   POST { mode: 'orders', file, from, to, groups } → 의뢰번호 단위로 나눠 보낸다.
  *        1) 작업의뢰서(작업계획서)가 있는 의뢰번호만 — 가로 · 세로가 같은 품목에 생산 기록을 붙인다(attachToOrders).
@@ -79,20 +80,22 @@ export async function POST(request: NextRequest) {
 
   // 올리기 전에 — 파일의 의뢰번호 가운데 작업의뢰서가 있는 것 (계획을 먼저 올렸는지 화면에 보인다)
   if (body?.mode === 'check') {
-    const numbers = (Array.isArray(body.numbers) ? body.numbers : []).map((n: unknown) => normalizeWorkOrderNumber(n)).filter(Boolean) as string[];
-    if (numbers.length > 20_000) return NextResponse.json({ error: '의뢰번호가 너무 많습니다.' }, { status: 400 });
+    const keys = [...new Set((Array.isArray(body.numbers) ? body.numbers : []).map((n: unknown) => mesOrderKey(n)).filter(Boolean) as string[])];
+    if (keys.length > 20_000) return NextResponse.json({ error: '의뢰번호가 너무 많습니다.' }, { status: 400 });
+    const numbers = mesLookupNumbers(keys);
     try {
-      const found: string[] = [];
+      const existing = new Set<string>();
       const chunks = [];
       for (let i = 0; i < numbers.length; i += 300) chunks.push(numbers.slice(i, i + 300));
       for (let i = 0; i < chunks.length; i += 6) {
         const res = await Promise.all(chunks.slice(i, i + 6).map(c => supabase.from('dgflow_work_orders').select('work_order_number').in('work_order_number', c)));
         for (const { data, error } of res) {
           if (error) throw new Error(error.message);
-          for (const r of data ?? []) found.push(r.work_order_number as string);
+          for (const r of data ?? []) existing.add(r.work_order_number as string);
         }
       }
-      return NextResponse.json({ found });
+      // 화면은 MES 에 적힌 번호로 묻는다 — 붙일 의뢰서가 있는 MES 번호를 돌려준다
+      return NextResponse.json({ found: [...resolveMesOrders(keys, existing).keys()] });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : '작업의뢰서를 확인하지 못했습니다.' }, { status: 500 });
     }
@@ -145,7 +148,7 @@ function parseGroups(input: unknown, max: number): MesGroup[] | string {
   const str = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
   const out: MesGroup[] = [];
   for (const x of raw) {
-    const wo = normalizeWorkOrderNumber(x?.wo);
+    const wo = mesOrderKey(x?.wo);
     const ok = wo && Number.isInteger(x.no) && x.no! > 0 && x.no! < 100_000 && typeof x.date === 'string' && isIsoDate(x.date)
       && Number.isInteger(x.line) && x.line! >= 1 && x.line! <= 99 && (x.shift === 'day' || x.shift === 'night')
       && Number.isInteger(x.scanned) && x.scanned! >= 0 && Number.isInteger(x.filled) && x.filled! >= 0
@@ -176,13 +179,19 @@ interface Missing { wo: string; no?: number; width?: number; height?: number; qu
  *  - 품목은 번호가 아니라 **가로 · 세로**로 짝짓는다(matchMesItems). 맞는 품목이 없으면 붙이지 않는다(missingItems).
  *  - 손으로 넣은 생산이 있는 품목은 그대로, 없는 품목만 의뢰 수량까지(planOtherOrderMes) — 같은 날 · 호기 · 주야간 기록은 건너뛰어
  *    같은 파일을 다시 올려도 두 번 세지 않는다.
+ *  - 의뢰번호는 MES 에 적힌 그대로 찾는다(2026-12-18). '2026-0388' 은 '2026-0388' 의뢰서(MES 생산계획으로 올린 것)가 먼저,
+ *    없으면 '26-0388' 의뢰서(ERP 목록 · PDF 로 올린 것)에 붙는다(resolveMesOrders). 두 MES 번호가 한 의뢰서에 붙으면 품목별로 모아 한 번에 본다.
+ *  - 계획 품목 비고가 실적 비고의 잘린 앞부분이면 실적의 전체 비고로 채운다(fullerRemark, 2026-12-18 이사님 "계획 비고는 일부만 잘려 있다").
  */
 async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) {
   const plans = planMesOrders(groups);
-  const numbers = plans.map(p => p.work_order_number);
-  const { data: found, error } = await supabase.from('dgflow_work_orders').select('id, work_order_number, status').in('work_order_number', numbers);
+  const { data: found, error } = await supabase.from('dgflow_work_orders').select('id, work_order_number, status')
+    .in('work_order_number', mesLookupNumbers(plans.map(p => p.work_order_number)));
   if (error) throw new Error(error.message);
-  const orderId = new Map((found ?? []).map(r => [r.work_order_number as string, r.id as string]));
+  const idOfNumber = new Map((found ?? []).map(r => [r.work_order_number as string, r.id as string]));
+  // MES 번호(적힌 그대로) → 붙일 작업의뢰서 id
+  const target = resolveMesOrders(plans.map(p => p.work_order_number), new Set(idOfNumber.keys()));
+  const orderId = new Map([...target].map(([key, number]) => [key, idOfNumber.get(number)!]));
   // '완료로 보관' 한 지난 의뢰서 — 생산 기록은 붙이되 상태는 그대로 둔다(진행 중으로 되살아나 납품 대기에 쌓이지 않게)
   const archived = new Set((found ?? []).filter(r => r.status === 'completed').map(r => r.id as string));
 
@@ -191,11 +200,11 @@ async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) 
   const old = plans.filter(p => orderId.has(p.work_order_number));
   const missingItems: Missing[] = [];
   let logsInserted = 0, manualKept = 0, cappedQty = 0, attachedQty = 0;
-  if (old.length === 0) return { orders: 0, logs: 0, attachedQty, missingOrders, missingItems, manualKept, cappedQty };
+  if (old.length === 0) return { orders: 0, logs: 0, attachedQty, missingOrders, missingItems, manualKept, cappedQty, remarksFilled: 0 };
 
   type DbItem = PlanItemRef & { work_order_id: string; quantity: number; produced_quantity: number | null; area_m2: number | string | null };
   type DbLog = { work_order_item_id: string; production_date: string; line_number: number | null; shift: string | null; quantity_completed: number; remark: string | null };
-  const woIds = old.map(p => orderId.get(p.work_order_number)!);
+  const woIds = [...new Set(old.map(p => orderId.get(p.work_order_number)!))];
   const dbItems = await fetchAllIn<DbItem>(
     woIds, (chunk, a, b) => supabase.from('dgflow_work_order_items')
       .select('id, work_order_id, item_no, product_name, width_mm, height_mm, remark, quantity, produced_quantity, area_m2')
@@ -210,9 +219,9 @@ async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) 
     if (list) list.push(l); else logsOfItem.set(l.work_order_item_id, [l]);
   }
 
-  const touchedItems = new Set<string>();
-  const touchedOrders = new Set<string>();
-  const rows = [];
+  // 한 품목에 MES NO 가 둘 붙을 수도 있다(같은 의뢰서 안, 또는 두 MES 번호가 한 의뢰서에) — 품목별로 모아 한 번에 본다
+  const linesOf = new Map<string, MesOrderLog[]>();
+  const remarkOf = new Map<string, string>();
   for (const p of old) {
     const woId = orderId.get(p.work_order_number)!;
     const mine = dbItems.filter(i => i.work_order_id === woId);
@@ -221,35 +230,44 @@ async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) 
       const it = p.items.find(x => x.no === no)!;
       missingItems.push({ wo: p.work_order_number, no, width: it.width_mm, height: it.height_mm, quantity: it.quantity });
     }
-    // 한 품목에 MES NO 가 둘 붙을 수도 있다 — 품목별로 모아 한 번에 본다
-    const linesOf = new Map<string, MesOrderLog[]>();
     for (const l of p.logs) {
       const it = match.get(l.no);
       if (!it) continue;
       const list = linesOf.get(it.id);
       if (list) list.push(l); else linesOf.set(it.id, [l]);
     }
-    for (const [itemId, lines] of linesOf) {
-      const it = mine.find(i => i.id === itemId)!;
-      const logs = logsOfItem.get(itemId) ?? [];
-      const r = planOtherOrderMes({
-        quantity: it.quantity,
-        produced: it.produced_quantity ?? 0,
-        mesQty: logs.filter(l => l.remark === MES_LOG_REMARK).reduce((t, l) => t + l.quantity_completed, 0),
-        have: new Set(logs.map(l => otherKey({ date: l.production_date, line: l.line_number ?? 1, shift: l.shift === 'night' ? 'night' : 'day' }))),
-      }, lines);
-      if (r.manual) manualKept++;
-      cappedQty += r.capped;
-      for (const l of r.add) {
-        rows.push({
-          work_order_id: woId, work_order_item_id: itemId, production_date: l.date, log_type: 'partial',
-          quantity_completed: l.quantity, area_m2: logArea({ ...it, area_m2: Number(it.area_m2) || 0 }, l.quantity),
-          shift: l.shift, line_number: l.line, remark: MES_LOG_REMARK, created_by: userId,
-        });
-        attachedQty += l.quantity;
-        touchedItems.add(itemId);
-        touchedOrders.add(woId);
-      }
+    // 잘린 계획 비고 → 실적의 전체 비고 (넓히기만 — fullerRemark). 한 품목에 둘이 붙으면 더 긴 것
+    for (const m of p.items) {
+      const it = match.get(m.no);
+      const full = it ? fullerRemark(it.remark, m.remark) : null;
+      if (it && full && full.length > (remarkOf.get(it.id) ?? '').length) remarkOf.set(it.id, full.slice(0, 300));
+    }
+  }
+
+  const itemById = new Map(dbItems.map(i => [i.id, i]));
+  const touchedItems = new Set<string>();
+  const touchedOrders = new Set<string>();
+  const rows = [];
+  for (const [itemId, lines] of linesOf) {
+    const it = itemById.get(itemId)!;
+    const logs = logsOfItem.get(itemId) ?? [];
+    const r = planOtherOrderMes({
+      quantity: it.quantity,
+      produced: it.produced_quantity ?? 0,
+      mesQty: logs.filter(l => l.remark === MES_LOG_REMARK).reduce((t, l) => t + l.quantity_completed, 0),
+      have: new Set(logs.map(l => otherKey({ date: l.production_date, line: l.line_number ?? 1, shift: l.shift === 'night' ? 'night' : 'day' }))),
+    }, lines);
+    if (r.manual) manualKept++;
+    cappedQty += r.capped;
+    for (const l of r.add) {
+      rows.push({
+        work_order_id: it.work_order_id, work_order_item_id: itemId, production_date: l.date, log_type: 'partial',
+        quantity_completed: l.quantity, area_m2: logArea({ ...it, area_m2: Number(it.area_m2) || 0 }, l.quantity),
+        shift: l.shift, line_number: l.line, remark: MES_LOG_REMARK, created_by: userId,
+      });
+      attachedQty += l.quantity;
+      touchedItems.add(itemId);
+      touchedOrders.add(it.work_order_id);
     }
   }
   for (let i = 0; i < rows.length; i += 1000) {
@@ -262,5 +280,10 @@ async function attachToOrders(supabase: Db, groups: MesGroup[], userId: string) 
   for (let i = 0; i < items.length; i += 10) await Promise.all(items.slice(i, i + 10).map(id => syncProducedQuantity(supabase, id)));
   const orders = [...touchedOrders].filter(id => !archived.has(id));
   for (let i = 0; i < orders.length; i += 10) await Promise.all(orders.slice(i, i + 10).map(id => syncWorkOrderStatus(supabase, id)));
-  return { orders: old.length, logs: logsInserted, attachedQty, missingOrders, missingItems, manualKept, cappedQty };
+  const remarks = [...remarkOf];
+  for (let i = 0; i < remarks.length; i += 10) {
+    const res = await Promise.all(remarks.slice(i, i + 10).map(([id, remark]) => supabase.from('dgflow_work_order_items').update({ remark }).eq('id', id)));
+    for (const { error: remarkError } of res) if (remarkError) throw new Error(remarkError.message);
+  }
+  return { orders: old.length, logs: logsInserted, attachedQty, missingOrders, missingItems, manualKept, cappedQty, remarksFilled: remarks.length };
 }

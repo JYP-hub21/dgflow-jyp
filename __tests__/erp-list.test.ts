@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
-import { importPlan, parseErpOrderList, productNameOf, toIsoDate, toNumber } from '@/lib/work-order/erp-list';
+import { importPlan, orderNumberOf, parseErpOrderList, productNameOf, toIsoDate, toNumber } from '@/lib/work-order/erp-list';
 
 /**
  * 지난 작업의뢰서 한꺼번에 가져오기 — ERP 작업의뢰서 목록 엑셀(한 줄 = 품목 하나).
@@ -59,6 +59,12 @@ describe('목록 → 의뢰번호별 작업의뢰서', () => {
     expect(p.itemCount).toBe(3);
   });
 
+  it('ERP 목록 꼴은 겹친 줄 · 다른 꼴 번호가 없다 (MES 생산계획용 규칙이 기존 꼴을 바꾸지 않는다)', () => {
+    expect(p.duplicates).toEqual([]);
+    expect(p.conflicts).toEqual([]);
+    expect(p.unusualNumbers).toEqual([]);
+  });
+
   it('필수 칸이 없으면 무엇이 없는지 알린다', () => {
     const q = parseErpOrderList([['의뢰번호', '품명', '수량']]);
     // '수량' 은 주문수량 칸으로 알아본다 — 없는 것은 가로 · 세로뿐
@@ -98,6 +104,9 @@ describe.skipIf(!fs.existsSync(FIXTURE))('실물 — 20260911 AX 업로드.xlsx'
   it('작업의뢰서 399건 · 품목 5,180줄을 빠짐없이 읽는다', () => {
     expect(p.missingColumns).toEqual([]);
     expect(p.skipped).toEqual([]);
+    expect(p.duplicates).toEqual([]);
+    expect(p.conflicts).toEqual([]);
+    expect(p.unusualNumbers).toEqual([]);
     expect(p.orders).toHaveLength(399);
     expect(p.itemCount).toBe(5180);
   });
@@ -107,5 +116,87 @@ describe.skipIf(!fs.existsSync(FIXTURE))('실물 — 20260911 AX 업로드.xlsx'
     expect(o).toMatchObject({ customer: '(주)한일기업', request_date: '2026-01-02', delivery_date: '2026-01-08', erp_order_number: '260102-01' });
     expect(o.items).toHaveLength(14);
     expect(o.items[0]).toMatchObject({ no: 1, product_name: '24T 5SKN154IIh/s+14단열(Ar.)+5CL', width_mm: 476, height_mm: 768, quantity: 4, shipped: 4 });
+  });
+});
+
+/**
+ * MES 생산계획 엑셀 (2026-12-18 김태윤 이사님 "계획 엑셀로 계획을 시스템에 올릴 수 있는지").
+ * 실물: 생산실적/1218_이사님파일/MES 생산계획.xlsx (시트 Back, 35,582줄 — 회사 파일, 저장소에 안 올림)
+ */
+describe('MES 생산계획 꼴 → 의뢰번호별 작업의뢰서', () => {
+  const HEAD = ['작업시작일', '의뢰번호', '거래처', '현장', '순서', '품목명', '가로', '세로', '동', '합계 : 수량', '합계 : 평수', '분류', 'YY', 'MM'];
+  const r = (date: string, wo: unknown, customer: unknown, site: unknown, no: number, product: unknown, w: number, h: number, dong: unknown, qty: number) =>
+    [date, wo, customer, site, no, product, w, h, dong, qty, 10.5, '계획', '2026', date.slice(5, 7)];
+  const rows: unknown[][] = [
+    HEAD,                                                                                                   // 1
+    r('2026-01-02', '26-0001', '동양유리.샤시', 0, 1, '5newGN+14단열(Ar.)+5DURA MAX', 812, 1602, 0, 2),        // 2 현장 · 동이 0
+    r('2026-01-02', '26-0001', '동양유리.샤시', 0, 2, '5ML+14단열(Ar.)+5CL', 812, 1602, 0, 2),                 // 3
+    r('2026-01-05', '26-0063', '㈜엘엑스글라스', '현장B', 1, '5CL+12A+5로이', 700, 1200, '101동', 4),           // 4
+    r('2026-01-05', '26-0063', '정석개발a', '현장B', 1, '5CL+12A+5로이', 700, 1200, '101동', 4),                // 5 거래처 이름만 다름 → 한 번만
+    r('2026-01-09', '26-0063', '㈜엘엑스글라스', '현장B', 1, '5CL+12A+5로이', 700, 1200, '101동', 4),           // 6 작업시작일만 다름 → 한 번만
+    r('2026-01-05', '26-0063', '㈜엘엑스글라스', '현장B', 2, '5CL+12A+5로이', 600, 1200, '102동', 2),           // 7
+    r('2026-04-21', '26-0705', '동부건설(주)b', '현장C', 2, '5MZT128h/s+14단열(Ar.)+5CL', 985, 3085, '구조마감/1구간', 13), // 8
+    r('2026-04-30', '26-0705', '동부건설(주)b', '현장C', 2, '5MZT128h/s+14단열(Ar.)+5CL', 980, 3080, '구조마감/1구간', 21), // 9 같은 순서 · 다른 규격 → 둘 다, 알림
+    r('2026-03-04', '26-0388', '(주)태영건설c', '메디컬', 1, '5CL+12A+5로이', 304, 967, '103동', 24),          // 10
+    r('2026-03-18', '2026-0388', '(주)태영건설c', '메디컬', 1, '5CL+12A+5로이', 304, 967, '103동', 16),        // 11 따로 등록된 번호 — 합치지 않음
+    r('2026-08-31', ' 026-1955 ', '우미건설(주)e', '남원주', 1, '5CL+12A+5로이', 760, 1820, '3동', 20),          // 12
+    r('2026-09-14', '2026-2452★', '(주)유광건설d', '오창', 1, '5CL+12A+5로이', 500, 600, '체육관', 1),          // 13 ★ 만 뗀다
+    r('2026-11-06', 0, '제일건설(주)g', '검단', 1, '5CL+12A+5로이', 500, 600, '1동', 4),                        // 14 의뢰번호 0 → 넣지 않음
+    r('2026-01-09', '26-0057', '미도사', 0, 1, 0, 620, 772, 0, 1),                                            // 15 품목명 0 → 넣지 않음
+  ];
+  const p = parseErpOrderList(rows);
+  const order = (n: string) => p.orders.find(o => o.work_order_number === n)!;
+
+  it('머리를 찾는다 — 품목명 · 순서 · 합계 : 수량 · 작업시작일 · 동', () => {
+    expect(p.headerRow).toBe(1);
+    expect(p.missingColumns).toEqual([]);
+    expect(order('26-0001')).toMatchObject({ customer: '동양유리.샤시', site: '', request_date: '2026-01-02', delivery_date: null, erp_order_number: '' });
+    expect(order('26-0001').items.map(i => [i.no, i.product_name, i.width_mm, i.height_mm, i.quantity, i.remark, i.shipped, i.remaining])).toEqual([
+      [1, '5newGN+14단열(Ar.)+5DURA MAX', 812, 1602, 2, '', 0, 2],
+      [2, '5ML+14단열(Ar.)+5CL', 812, 1602, 2, '', 0, 2],
+    ]);
+    // 비고 칸이 없으면 '동' 이 비고
+    expect(order('26-0063').items.map(i => i.remark)).toEqual(['101동', '102동']);
+  });
+
+  it('피벗에서 겹친 같은 품목(거래처 이름 · 작업시작일만 다름)은 한 번만 — 수량이 두 배가 되지 않게', () => {
+    expect(order('26-0063').items.map(i => [i.no, i.quantity])).toEqual([[1, 4], [2, 2]]);
+    expect(order('26-0063')).toMatchObject({ quantity: 6, customer: '㈜엘엑스글라스', request_date: '2026-01-05' });
+    expect(p.duplicates).toEqual([
+      { row: 5, sameAs: 4, work_order_number: '26-0063', no: 1 },
+      { row: 6, sameAs: 4, work_order_number: '26-0063', no: 1 },
+    ]);
+  });
+
+  it('같은 의뢰번호 · 순서인데 규격 · 수량이 다르면 둘 다 넣고 알린다 — 다른 유리일 수 있다', () => {
+    expect(order('26-0705').items.map(i => [i.no, i.width_mm, i.height_mm, i.quantity])).toEqual([[2, 985, 3085, 13], [2, 980, 3080, 21]]);
+    // 의뢰일은 가장 이른 날
+    expect(order('26-0705').request_date).toBe('2026-04-21');
+    expect(p.conflicts).toEqual([{ work_order_number: '26-0705', no: 2, rows: [8, 9] }]);
+  });
+
+  it('의뢰번호는 적힌 그대로 — 2026-0388 · 026-1955 는 26- 과 따로 (띄어쓰기 · ★ 만 뗀다)', () => {
+    expect(order('26-0388').quantity).toBe(24);
+    expect(order('2026-0388')).toMatchObject({ quantity: 16, request_date: '2026-03-18' });
+    expect(order('026-1955').items).toHaveLength(1);
+    expect(order('2026-2452').items).toHaveLength(1);
+    expect(p.unusualNumbers.sort()).toEqual(['026-1955', '2026-0388', '2026-2452']);
+    expect(orderNumberOf(' 2026-2463★')).toBe('2026-2463');
+    expect(orderNumberOf('.26-0570')).toBe('.26-0570');
+    expect(orderNumberOf(0)).toBe('');
+  });
+
+  it('의뢰번호 · 품목명이 0 인 줄은 넣지 않는다 (MES 는 빈칸을 0 으로 내보낸다)', () => {
+    expect(p.skipped).toEqual([{ row: 14, reason: '의뢰번호가 비어 있거나 0' }, { row: 15, reason: '26-0057 · 품명이 비어 있음' }]);
+    expect(p.orders).toHaveLength(7);
+    expect(p.itemCount).toBe(10);
+  });
+
+  it('비고 칸이 있으면 동이 아니라 비고를 쓴다', () => {
+    const q = parseErpOrderList([
+      ['의뢰번호', '순서', '품목명', '가로', '세로', '동', '비고', '수량'],
+      ['26-0100', 1, '5CL+12A+5CL', 500, 600, '101동', '101동 1203호 거실', 2],
+    ]);
+    expect(q.orders[0].items[0].remark).toBe('101동 1203호 거실');
   });
 });
