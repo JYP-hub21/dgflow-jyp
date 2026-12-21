@@ -70,6 +70,14 @@ export default function MesImportPage() {
   };
   useEffect(loadStored, []);
 
+  // 붙이는 중에 창을 닫거나 다른 화면으로 가면 남은 묶음이 안 들어간다(2026-12-20 업로드가 중간에 멈춰 뒤쪽 의뢰번호가 빠졌다) — 브라우저가 한 번 묻게
+  useEffect(() => {
+    if (!progress) return;
+    const stay = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', stay);
+    return () => window.removeEventListener('beforeunload', stay);
+  }, [progress]);
+
   const { dragging, dropProps } = useFileDrop({
     onFiles: (files) => void onFile(files[0]), accept: '.xlsx,.xls,.csv', multiple: false, disabled: reading || !!progress,
   });
@@ -374,9 +382,12 @@ export default function MesImportPage() {
                 </Button>
               </div>
               {progress && (
-                <div className="h-2 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-brand-600 transition-all" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
-                </div>
+                <>
+                  <div className="h-2 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full bg-brand-600 transition-all" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+                  </div>
+                  <p className="text-xs font-medium text-warning">100%가 될 때까지 이 창을 닫거나 다른 화면으로 옮기지 마세요. 중간에 멈추면 남은 실적이 들어가지 않습니다.</p>
+                </>
               )}
               <ul className="space-y-1 rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
                 <li className="flex gap-1.5"><Info className="mt-px h-3.5 w-3.5 shrink-0" />
