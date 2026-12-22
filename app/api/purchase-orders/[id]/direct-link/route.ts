@@ -76,8 +76,15 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/purchas
     .from('dgflow_work_orders').select('id, work_order_number, items:dgflow_work_order_items(quantity)').eq('id', work_order_id).maybeSingle();
   if (!wo) return bad('작업의뢰서를 찾을 수 없습니다.', 404);
   const { data: taken } = await supabase
-    .from('dgflow_purchase_order_packages').select('id, label').eq('work_order_id', wo.id).maybeSingle();
-  if (taken) return bad(`작업의뢰서 ${wo.work_order_number} 는 이미 다른 발주 건(${taken.label})에 연결되어 있습니다.`, 409);
+    .from('dgflow_purchase_order_packages').select('id, label, purchase_order_id').eq('work_order_id', wo.id).maybeSingle();
+  if (taken) {
+    // 같은 발주 건이면 이미 된 일이다 — 작업의뢰서 등록 화면이 '이미 연결됨' 으로 알린다(same_po, 2026-12-22)
+    const samePo = taken.purchase_order_id === id;
+    return NextResponse.json({
+      error: `작업의뢰서 ${wo.work_order_number} 는 이미 ${samePo ? '이' : '다른'} 발주 건(${taken.label})에 연결되어 있습니다.`,
+      same_po: samePo,
+    }, { status: 409 });
+  }
 
   const now = new Date().toISOString();
 

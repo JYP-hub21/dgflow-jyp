@@ -12,7 +12,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { chipClass } from '@/components/ui/chip';
 import { useFileDrop } from '@/components/ui/file-drop';
 import { useProductionLines } from '@/components/production/useProductionLines';
-import { lineName } from '@/lib/production/lines';
+import { lineName, type ProductionLine } from '@/lib/production/lines';
 import { cn } from '@/lib/utils';
 import { readMesFile } from '@/lib/production/mes-client';
 import { MES_COMMIT_ENABLED, MAX_FILL_GAP, dailyTotals, groupPieces, groupQty, type MesParse } from '@/lib/production/mes';
@@ -45,12 +45,32 @@ const C_SCANNED = 'var(--brand-600)';
 const C_FILLED = 'color-mix(in srgb, var(--brand-600) 35%, white)';
 
 interface Missing { wo: string; no?: number; width?: number; height?: number; quantity: number }
-interface ImportResult { orders: number; logs: number; attachedQty: number; missingOrders: Missing[]; missingItems: Missing[]; manualKept: number; cappedQty: number; remarksFilled: number }
+interface ImportResult {
+  orders: number; logs: number; attachedQty: number; missingOrders: Missing[]; missingItems: Missing[]; manualKept: number; cappedQty: number; remarksFilled: number;
+  /** 서버가 호기를 알 수 없어 뺀 줄 — 화면이 먼저 거르므로 보통 0 */
+  badLines: number;
+}
+
+/** 파일에서 제외한 줄 가운데 호기를 몰라 뺀 것 — 호기 이름을 맞추는 길을 함께 보인다 */
+const UNKNOWN_LINE = '호기를 알 수 없음';
 
 interface Stored { days: number; from: string | null; to: string | null; quantity: number; lastImport: { imported_at: string; source_file: string | null } | null; table: boolean }
 
 export default function MesImportPage() {
   const { lines } = useProductionLines();
+
+  /**
+   * 파일을 읽을 때 쓸 호기 표 — 라인 칸이 '미니' 같은 이름이면 이 표로 번호를 찾는다(parseLine).
+   * 화면을 연 직후에는 목록이 아직 기본값(1 · 2호기)일 수 있어 읽기 전에 한 번 더 받는다. 못 받으면 가진 목록으로.
+   */
+  async function linesForFile(): Promise<ProductionLine[]> {
+    try {
+      const r = await fetch('/api/production/lines', { cache: 'no-store' });
+      const b = r.ok ? await r.json() : null;
+      if (Array.isArray(b?.lines)) return b.lines as ProductionLine[];
+    } catch { /* 아래 */ }
+    return lines;
+  }
   const [fileName, setFileName] = useState('');
   const [reading, setReading] = useState(false);
   const [readRows, setReadRows] = useState(0);
@@ -106,8 +126,12 @@ export default function MesImportPage() {
     setResult(null);
     setFileName(file.name);
     try {
-      const res = await readMesFile(file, setReadRows);
-      if (res.pieces.length === 0) throw new Error('바코드 기록이 한 줄도 없습니다. MES 생산실적 엑셀인지 확인하세요.');
+      const res = await readMesFile(file, setReadRows, await linesForFile());
+      if (res.pieces.length === 0) {
+        // 줄은 있는데 모두 뺐으면(호기를 모르는 줄만 있는 파일 등) 그 까닭을 그대로 보인다
+        const why = res.skipped.slice(0, 5).map(x => `${x.reason} ${x.count.toLocaleString()}줄`).join(', ');
+        throw new Error(why ? `넣을 수 있는 줄이 없습니다 — ${why}` : '바코드 기록이 한 줄도 없습니다. MES 생산실적 엑셀인지 확인하세요.');
+      }
       setParsed(res);
       let min = res.pieces[0].date, max = min;
       for (const p of res.pieces) { if (p.date < min) min = p.date; if (p.date > max) max = p.date; }
@@ -202,7 +226,7 @@ export default function MesImportPage() {
 
     setProgress({ done: 0, total: steps });
     setError('');
-    const sum: ImportResult = { orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0, remarksFilled: 0 };
+    const sum: ImportResult = { orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0, remarksFilled: 0, badLines: 0 };
     let step = 0;
     try {
       // 의뢰번호 묶음마다 한 번 — 서버가 작업의뢰서 · 생산 기록을 먼저 넣고, 기간 안의 줄을 MES 실적 표에 적는다
@@ -221,6 +245,7 @@ export default function MesImportPage() {
         sum.manualKept += body.manualKept ?? 0;
         sum.cappedQty += body.cappedQty ?? 0;
         sum.remarksFilled += body.remarksFilled ?? 0;
+        sum.badLines += body.badLines ?? 0;
         setProgress({ done: ++step, total: steps });
       }
       setResult(sum);
@@ -320,6 +345,11 @@ export default function MesImportPage() {
                 {parsed.duplicates > 0 && <li>같은 바코드가 다시 찍힌 줄 {parsed.duplicates.toLocaleString()}개 — 한 번만 셉니다</li>}
                 {parsed.skipped.map(x => <li key={x.reason}>{x.reason} {x.count.toLocaleString()}줄 (엑셀 {x.rows.join(', ')}행{x.count > x.rows.length ? ' 등' : ''})</li>)}
               </ul>
+              {parsed.skipped.some(x => x.reason.startsWith(UNKNOWN_LINE)) && (
+                <p className="mt-1.5 break-keep text-xs text-muted-foreground">
+                  호기를 알 수 없는 줄은 넣지 않고 나머지 줄만 붙입니다. 라인 값이 숫자(예: 3-LINE)면 그 호기로, 이름이면 생산 입력 화면의 &lsquo;호기 편집&rsquo;에 있는 호기 이름과 같을 때 그 호기로 들어갑니다. 이름을 맞춘 뒤 파일을 다시 올리면 들어갑니다.
+                </p>
+              )}
             </details>
           )}
 
@@ -409,6 +439,7 @@ export default function MesImportPage() {
                       {result.manualKept > 0 && ` 생산이 이미 들어가 있던 품목(손 입력 · 출고 수량으로 생산 처리) ${result.manualKept.toLocaleString()}개는 그대로 두었습니다.`}
                       {result.cappedQty > 0 && ` 의뢰 수량을 넘는 ${result.cappedQty.toLocaleString()}조는 넣지 않았습니다.`}
                       {result.remarksFilled > 0 && ` 잘려 있던 품목 비고 ${result.remarksFilled.toLocaleString()}개는 실적의 전체 비고로 채웠습니다.`}
+                      {result.badLines > 0 && ` 호기를 알 수 없는 ${result.badLines.toLocaleString()}줄은 넣지 않았습니다.`}
                     </span>
                     <span className="ml-auto flex gap-1.5">
                       <Link href="/production" className={buttonVariants({ variant: 'outline', size: 'sm' })}>생산 현황</Link>

@@ -4,8 +4,9 @@ import * as XLSX from 'xlsx';
 import { openXlsx, serialToIsoDate, type CellValue } from '@/lib/excel/xlsx-rows';
 import {
   MAX_FILL_GAP, MesCollector, dailyTotals, groupPieces, groupQty, mesLookupNumbers, mesOrderKey, minutesOfDay, normalizeWorkOrderNumber,
-  parseLine, resolveMesOrders, shiftOf, toIsoDate, type MesGroup,
+  lineKey, parseLine, resolveMesOrders, shiftOf, toIsoDate, type MesGroup,
 } from '@/lib/production/mes';
+import { checkMesGroups } from '@/lib/production/mes-groups';
 import { hasOrderFor, mesToLog, netDailyTotals, toMesRow, withoutManualOverlap } from '@/lib/production/mes-db';
 import { planMesItems, type MesItemRow } from '@/lib/production/mes-items';
 import { isMesOrder, logArea, missingNos, otherKey, planMesOrders, planMesReupload, planOtherOrderMes, systemProductName, type MesOrderLog, type MesSeenRow } from '@/lib/production/mes-orders';
@@ -33,6 +34,18 @@ describe('의뢰번호 · 라인 · 날짜 읽기', () => {
     expect(parseLine('2-LINE')).toBe(2);
     expect(parseLine('2호기')).toBe(2);
     expect(parseLine('')).toBe(0);
+  });
+  it('라인 → 호기 — 3호기부터 숫자 그대로, 1–9 만 (2026-12-22 미니 호기 추가)', () => {
+    expect(parseLine('3-LINE')).toBe(3);
+    expect(parseLine('3호기')).toBe(3);
+    expect(parseLine('line 3')).toBe(3);
+    expect(parseLine(3)).toBe(3);
+    expect(parseLine('9-LINE')).toBe(9);
+    expect(parseLine('0-LINE')).toBe(0);
+    expect(parseLine('10-LINE')).toBe(0);
+    // 이름만 있는 값은 호기 표가 없으면 모른다
+    expect(parseLine('MINI')).toBe(0);
+    expect(parseLine('미니')).toBe(0);
   });
   it('날짜 — 엑셀 일련번호 · 글자 · Date', () => {
     expect(serialToIsoDate(D1022)).toBe('2026-10-22');
@@ -546,5 +559,105 @@ describe('사람이 등록한 작업의뢰서에 MES 붙이기 — 손 입력과
     // 예전: 날짜가 다르면 MES 줄도 일지에 들어가 손 입력 40조와 함께 두 번 셌다
     expect(withoutManualOverlap([toMesRow(grp)], manual)).toHaveLength(1);
     expect(withoutManualOverlap([toMesRow(grp)], manual, new Set(['26-3001']))).toHaveLength(0);
+  });
+});
+
+describe('미니 호기 — 호기 표 이름으로 찾고, 모르는 라인 줄은 건너뛴다 (2026-12-22)', () => {
+  // 운영 호기 표(12/22 13:35): 1호기 · 2호기 · 미니
+  const LINES = [
+    { line_number: 1, name: '1호기' }, { line_number: 2, name: '2호기' }, { line_number: 3, name: '미니' },
+  ];
+
+  it('미니 · MINI · mini · 미니라인 · MINI-LINE 은 호기 표의 미니(3번)로', () => {
+    for (const v of ['미니', 'MINI', 'mini', 'Mini', '미니라인', '미니 라인', 'MINI-LINE', 'mini line', ' MINI ']) {
+      expect(parseLine(v, LINES), v).toBe(3);
+    }
+    expect(lineKey('MINI-LINE')).toBe('미니');
+    expect(lineKey('1호기')).toBe('1');
+  });
+
+  it('1 · 2호기는 그대로, 호기 표 이름을 바꿔도 숫자 라인은 그 번호', () => {
+    expect(parseLine('1-LINE', LINES)).toBe(1);
+    expect(parseLine('2-LINE', LINES)).toBe(2);
+    expect(parseLine('3-LINE', LINES)).toBe(3);
+    expect(parseLine('1-LINE', [{ line_number: 1, name: '대형' }, { line_number: 2, name: '소형' }])).toBe(1);
+  });
+
+  it('호기 표에 없는 이름 · 이름과 숫자가 섞인 값은 모른다 — 엉뚱한 호기에 넣지 않는다', () => {
+    expect(parseLine('M-LINE', LINES)).toBe(0);
+    expect(parseLine('미니2', LINES)).toBe(0);
+    expect(parseLine('X', LINES)).toBe(0);
+    expect(parseLine('', LINES)).toBe(0);
+    expect(parseLine(null, LINES)).toBe(0);
+  });
+
+  it('모르는 라인 줄은 "호기를 알 수 없음 (값: …)" 으로 건너뛰고 나머지 줄은 그대로', () => {
+    const c = new MesCollector(false, LINES);
+    c.add(HEAD, 1);
+    c.add(row('A1', '26-2573', 1, '1-LINE'), 2);
+    c.add(row('A2', '26-2573', 1, '2-LINE'), 3);
+    c.add(row('A3', '26-2573', 2, 'MINI'), 4);
+    c.add(row('A4', '26-2573', 2, '3-LINE'), 5);
+    c.add(row('A5', '26-2573', 3, 'X-LINE'), 6);
+    c.add(row('A6', '26-2573', 3, 'X-LINE'), 7);
+    c.add(row('A7', '26-2573', 3, ''), 8);
+    const r = c.result('Data');
+    expect(r.pieces.map(p => [p.pid, p.line])).toEqual([['A1', 1], ['A2', 2], ['A3', 3], ['A4', 3]]);
+    expect(r.skipped.map(x => [x.reason, x.count, x.rows])).toEqual([
+      ['호기를 알 수 없음 (값: X-LINE)', 2, [6, 7]],
+      ['호기를 알 수 없음 (값: 빈칸)', 1, [8]],
+    ]);
+    // 묶음에는 호기 0 이 없다 — 서버가 묶음을 거절할 일이 없다
+    expect(groupPieces(r.pieces).groups.every(g => g.line >= 1)).toBe(true);
+  });
+
+  it('호기 표를 못 받았으면 MINI 는 모르는 줄로 건너뛰고 1 · 2 · 3-LINE 은 들어간다', () => {
+    const c = new MesCollector();
+    c.add(HEAD, 1);
+    c.add(row('B1', '26-2573', 1, '1-LINE'), 2);
+    c.add(row('B2', '26-2573', 1, 'MINI'), 3);
+    c.add(row('B3', '26-2573', 1, '3-LINE'), 4);
+    const r = c.result('Data');
+    expect(r.pieces.map(p => p.line)).toEqual([1, 3]);
+    expect(r.skipped.map(x => x.reason)).toEqual(['호기를 알 수 없음 (값: MINI)']);
+  });
+
+  it('xlsx 파일로 읽어도 호기 표가 넘어간다', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([HEAD, row('C1', '26-2573', 1, '2-LINE'), row('C2', '26-2573', 1, '미니'), row('C3', '26-2573', 1, '??')]), 'Data');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    const r = await parseMesBytes(bytes.buffer as ArrayBuffer, 'mes.xlsx', undefined, LINES);
+    expect(r.pieces.map(p => p.line)).toEqual([2, 3]);
+    expect(r.skipped).toEqual([{ reason: '호기를 알 수 없음 (값: ??)', count: 1, rows: [4] }]);
+  });
+});
+
+describe('서버 — 보낸 묶음 확인 (app/api/production/mes-import, 2026-12-22)', () => {
+  const g = (line: unknown, wo = '26-2573'): Record<string, unknown> => ({
+    wo, no: 1, date: '2026-12-21', line, shift: 'day', scanned: 2, filled: 1,
+    product: 'P', width: 640, height: 2355, customer: '', site: '', remark: '',
+  });
+
+  it('호기가 잘못된 줄은 그 줄만 빼고 센다 — 나머지는 그대로 넣는다', () => {
+    const r = checkMesGroups([g(1), g(0), g(3), g(null), g(2.5), g(100)], 100);
+    expect(typeof r).toBe('object');
+    if (typeof r === 'string') return;
+    expect(r.groups.map(x => x.line)).toEqual([1, 3]);
+    expect(r.badLines).toBe(4);
+  });
+
+  it('1 · 2호기만 있으면 예전과 같다', () => {
+    const r = checkMesGroups([g(1), g(2)], 100);
+    if (typeof r === 'string') throw new Error(r);
+    expect(r.groups).toHaveLength(2);
+    expect(r.badLines).toBe(0);
+    expect(r.groups[0]).toMatchObject({ wo: '26-2573', no: 1, date: '2026-12-21', line: 1, shift: 'day', scanned: 2, filled: 1, width: 640, height: 2355 });
+  });
+
+  it('호기 말고 다른 칸이 틀리면 예전처럼 묶음째 거절', () => {
+    expect(checkMesGroups([g(1), { ...g(1), date: '2026-13-01' }], 100)).toBe('보낸 실적 중 형식이 맞지 않는 줄이 있습니다.');
+    expect(checkMesGroups([g(1), g(1, '')], 100)).toBe('보낸 실적 중 형식이 맞지 않는 줄이 있습니다.');
+    expect(checkMesGroups([], 100)).toMatch(/100줄까지/);
+    expect(checkMesGroups([g(1), g(1), g(1)], 2)).toMatch(/2줄까지/);
   });
 });

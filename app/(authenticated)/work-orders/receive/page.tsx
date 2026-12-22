@@ -20,6 +20,7 @@ import type { ParsedPdf } from '@/lib/work-order/pdf';
 import {
   EMPTY_ORIGIN, isOtherNumber, markEdited, needsHandConfirm, pickBatch, replacedLabel, sameItems, type RowsOrigin,
 } from './file-load';
+import { linkWorkOrderToPo } from './po-link';
 import { hasPermission } from '@/lib/auth/role-guard';
 import { useCurrentUser } from '@/components/layout/CurrentUser';
 import { readWorkbookFile } from '@/lib/excel/read-file';
@@ -538,6 +539,16 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
     });
   }
 
+  /** 고른 발주서에 작업의뢰서를 붙이고 결과를 알린다 — 새로 등록했을 때와 이미 있는 의뢰서를 수정했을 때 둘 다 (./po-link.ts) */
+  async function linkChosenPo(workOrderId: string, workOrderNumber: string) {
+    if (!poId) return;
+    const pkg = target?.pkg && poId === target.po.id
+      ? { id: target.pkg.id, label: target.pkg.label, intakeNumber: target.po.intake_number }
+      : null;
+    const n = await linkWorkOrderToPo({ poId, workOrderId, workOrderNumber, pkg });
+    toast[n.kind](n.text, n.kind === 'warning' || n.kind === 'error' ? { duration: 15000 } : undefined);
+  }
+
   /** 수정 내용을 받아 확인 창을 연다 */
   async function previewRevision(id: string) {
     const res = await fetch(`/api/work-orders/${id}`, {
@@ -569,15 +580,18 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
       if (!res.ok) { toast.error(json.error ?? '수정하지 못했습니다.'); return; }
       toast.success(`작업의뢰서 ${head.work_order_number} 를 수정했습니다.`);
       // 등록 화면에서 이미 있는 번호를 올려 수정으로 넘어온 경우 — 수정(PUT)은 품목 · 의뢰 정보만 바꾼다.
-      // 이 화면에서 고른 외주 · 발주서 연결이 조용히 버려지던 것을 알린다 (2026-11-10 점검)
       if (!editId) {
-        const skipped = [
-          ...(site.site === 'outsource' ? ['생산 공장(외주)'] : []),
-          ...(poId ? ['발주서 연결'] : []),
-        ];
-        if (skipped.length > 0) {
-          toast.warning(`${skipped.join(' · ')}은 이번 수정에 반영되지 않았습니다 — 이미 등록된 작업의뢰서라 원래 설정을 그대로 둡니다. `
-            + `생산 공장은 작업의뢰서 화면에서, 발주서 연결은 발주서 화면의 '등록된 작업의뢰서에서 선택' 으로 하세요.`, { duration: 20000 });
+        // 외주 설정은 원래 설정을 그대로 두고 알린다 (2026-11-10 점검)
+        if (site.site === 'outsource') {
+          toast.warning('생산 공장(외주)은 이번 수정에 반영되지 않았습니다 — 이미 등록된 작업의뢰서라 원래 설정을 그대로 둡니다. '
+            + '생산 공장은 작업의뢰서 화면에서 바꾸세요.', { duration: 20000 });
+        }
+        // 고른 발주서는 새로 등록할 때처럼 이 의뢰서에 붙인다 — 계획 파일로 의뢰서가 먼저 들어와 있으면 등록이 늘 수정으로 넘어와
+        // 고른 발주서 연결이 경고만 뜨고 버려졌다 (2026-12-22)
+        if (poId) {
+          await linkChosenPo(revision.id, head.work_order_number);
+          // 발주서 화면에서 왔으면 그리로 돌아간다
+          if (target && target.po.id === poId) { setRevision(null); router.push(`/purchase-orders/${poId}`); return; }
         }
       }
       setRevision(null);
@@ -650,32 +664,10 @@ function ReceiveForm({ onRegistered }: { onRegistered: () => void }) {
       toast.success(`작업의뢰서 ${head.work_order_number} 를 등록했습니다.`);
       const workOrderId: string = json.data.id;
 
-      // 발주 건의 포장에서 왔으면 바로 잇고 대조 결과를 보여 준 뒤 그 건으로 돌아간다
-      if (target?.pkg && poId === target.po.id) {
-        const linked = await fetch('/api/purchase-orders/link', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ package_id: target.pkg.id, work_order_id: workOrderId }),
-        });
-        const lj = await linked.json().catch(() => ({}));
-        if (!linked.ok) toast.error(lj.error ?? '발주 건에 연결하지 못했습니다.');
-        else if (lj.data.check.ok) toast.success(`${target.po.intake_number} · ${target.pkg.label} 에 연결 — ${lj.data.summary}`);
-        else toast.warning(`${target.pkg.label} 에 연결했지만 ERP 엑셀과 다릅니다 — ${lj.data.summary}`, { duration: 15000 });
-        router.push(`/purchase-orders/${target.po.id}`);
-        return;
-      }
-      // 고른 발주서에 붙인다 — 우리 변환기로 만든 포장 중 규격이 맞는 곳이 있으면 거기, 없으면 발주서에 바로
+      // 고른 발주서에 붙인다 — 발주 건의 포장에서 왔으면 그 포장에(대조 결과까지), 아니면 우리 변환기로 만든 포장 중
+      // 규격이 맞는 곳이 있으면 거기, 없으면 발주서에 바로 (./po-link.ts)
       if (poId) {
-        const linked = await fetch(`/api/purchase-orders/${poId}/direct-link`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ work_order_id: workOrderId }),
-        });
-        const lj = await linked.json().catch(() => ({}));
-        if (!linked.ok) toast.error(lj.error ?? '발주서에 연결하지 못했습니다.');
-        // 딱 맞는 포장이 없으면 가장 가까운 포장에 붙고 ok:false 가 온다 — 다른 곳을 경고로 (2026-11-10 점검)
-        else if (lj.mode === 'package' && lj.ok === false) toast.warning(`발주서 ${lj.label}에 연결했지만 ERP 엑셀과 다릅니다 — ${lj.summary}`, { duration: 15000 });
-        else toast.success(lj.mode === 'package' ? `발주서 ${lj.label}에 연결했습니다 — ${lj.summary}` : '선택한 발주서에 연결했습니다.');
+        await linkChosenPo(workOrderId, head.work_order_number);
         // 발주서 화면에서 왔으면 그리로 돌아간다
         if (target && target.po.id === poId) { router.push(`/purchase-orders/${poId}`); return; }
       } else {

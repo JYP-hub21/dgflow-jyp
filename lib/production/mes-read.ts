@@ -9,7 +9,7 @@
 import * as XLSX from 'xlsx';
 import { openXlsx } from '@/lib/excel/xlsx-rows';
 import { decodeCsv } from '@/lib/excel/read-file';
-import { MesCollector, type MesParse } from './mes';
+import { MesCollector, type MesLineName, type MesParse } from './mes';
 
 /** 머리 줄은 이 줄 안에서 찾는다 */
 const HEADER_WITHIN = 30;
@@ -17,7 +17,10 @@ const HEADER_WITHIN = 30;
 const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b;
 const sheetOrder = (name: string) => (name.trim().toLowerCase() === 'data' ? 0 : /report|피벗|정리/i.test(name) ? 2 : 1);
 
-export async function parseMesBytes(bytes: ArrayBuffer, fileName: string, onProgress?: (rows: number) => void): Promise<MesParse> {
+/** lines — 호기 표. 라인 칸의 '미니' 같은 이름을 호기 번호로 찾는다(parseLine) */
+export async function parseMesBytes(
+  bytes: ArrayBuffer, fileName: string, onProgress?: (rows: number) => void, lines: readonly MesLineName[] = [],
+): Promise<MesParse> {
   const buf = new Uint8Array(bytes);
   let firstMissing: string[] | null = null;
 
@@ -25,7 +28,7 @@ export async function parseMesBytes(bytes: ArrayBuffer, fileName: string, onProg
     const book = await openXlsx(buf);
     const sheets = [...book.sheets].sort((a, b) => sheetOrder(a.name) - sheetOrder(b.name));
     for (const sheet of sheets) {
-      const c = new MesCollector(book.date1904);
+      const c = new MesCollector(book.date1904, lines);
       await book.eachRow(sheet.path, (cells, row) => {
         c.add(cells, row);
         return c.headerFound || row < HEADER_WITHIN;
@@ -40,7 +43,7 @@ export async function parseMesBytes(bytes: ArrayBuffer, fileName: string, onProg
     const names = [...wb.SheetNames].sort((a, b) => sheetOrder(a) - sheetOrder(b));
     for (const name of names) {
       const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '', raw: true, blankrows: true });
-      const c = new MesCollector(false);
+      const c = new MesCollector(false, lines);
       rows.forEach((r, i) => c.add(r, i + 1));
       if (c.headerFound) return c.result(name);
       firstMissing ??= c.missingColumns();

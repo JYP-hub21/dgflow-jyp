@@ -70,7 +70,7 @@ export interface MesPiece {
   no: number;
   /** 생산일 YYYY-MM-DD */
   date: string;
-  /** 1 · 2호기, 알 수 없으면 0 */
+  /** 호기 번호 (parseLine) — 알 수 없는 줄은 MesCollector 가 넣지 않는다 */
   line: number;
   /** 바코드를 찍은 시각으로 가른 주간 · 야간 (NIGHT_FROM_MINUTES) */
   shift: MesShift;
@@ -198,10 +198,36 @@ export function mesLookupNumbers(keys: Iterable<string>): string[] {
   return [...set];
 }
 
-/** "1-LINE" · "2-LINE" · "1호기" → 1 · 2. 모르면 0 */
-export function parseLine(raw: unknown): number {
-  const m = /([12])/.exec(String(raw ?? ''));
-  return m ? Number(m[1]) : 0;
+/** 이름으로 호기를 찾을 때 쓰는 호기 표의 한 줄 (lib/production/lines.ts 의 ProductionLine 에서 이 둘만) */
+export interface MesLineName { line_number: number; name: string }
+
+/**
+ * 호기 이름 비교 열쇠 — 대문자로, 띄어쓰기 · 기호와 'LINE' · '라인' · '호기' · '호' · '번' 을 떼고, 영문 MINI 는 '미니' 로.
+ * '1-LINE' · '1호기' → '1', 'MINI-LINE' · 'mini' · '미니라인' · '미니' → '미니'.
+ */
+export function lineKey(raw: unknown): string {
+  return String(raw ?? '').toUpperCase()
+    .replace(/[\s\-_.,·#()[\]]/g, '')
+    .replace(/LINE|라인|호기|호|번/g, '')
+    .replace(/MINI/g, '미니');
+}
+
+/**
+ * MES 라인 칸 → 호기 번호. 모르면 0 — 그 줄은 넣지 않고 '파일에서 제외한 줄' 로 보인다(MesCollector).
+ *  1) 호기 표(lines)의 이름과 같으면 그 번호 — 'MINI' · 'mini' · '미니라인' 이 호기 표의 '미니' 로.
+ *  2) 남은 글자가 숫자뿐이면 그 숫자(1–9) — '1-LINE' · '2호기' · '3-LINE'.
+ * 2026-12-22 호기 표에 3번 '미니' 가 생겼다. 예전에는 1 · 2 만 읽어 미니 줄이 0 이 되고, 서버가 그 줄이 섞인 묶음을 통째로 거절했다.
+ * 실제 MES 에 미니가 어떻게 찍히는지(숫자 · 이름) 아직 몰라 둘 다 받는다. '미니2' 처럼 이름과 숫자가 섞인 값은 엉뚱한 호기에
+ * 들어가지 않게 모르는 값으로 둔다.
+ */
+export function parseLine(raw: unknown, lines: readonly MesLineName[] = []): number {
+  const key = lineKey(raw);
+  if (!key) return 0;
+  const named = lines.find(l => Number.isInteger(l.line_number) && l.line_number >= 1 && l.line_number <= 99 && lineKey(l.name) === key);
+  if (named) return named.line_number;
+  if (!/^\d+$/.test(key)) return 0;
+  const n = Number(key);
+  return n >= 1 && n <= 9 ? n : 0;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -240,7 +266,8 @@ export class MesCollector {
   pieces: MesPiece[] = [];
   duplicates = 0;
 
-  constructor(private date1904 = false) {}
+  /** lines — 호기 표. 라인 칸이 숫자가 아닌 이름('미니' 등)이면 이 표의 이름으로 찾는다(parseLine) */
+  constructor(private date1904 = false, private lines: readonly MesLineName[] = []) {}
 
   get headerFound() { return this.cols !== null; }
 
@@ -276,6 +303,9 @@ export class MesCollector {
     if (!Number.isInteger(no) || no <= 0) { this.skip('NO. 가 비었거나 숫자가 아님', rowNumber); return; }
     const date = toIsoDate(at('date'), this.date1904) ?? toIsoDate(at('registeredAt'), this.date1904);
     if (!date) { this.skip('일자를 알아볼 수 없음', rowNumber); return; }
+    // 호기를 모르는 줄은 여기서 뺀다 — 예전에는 0 으로 보냈다가 서버가 그 줄이 섞인 묶음을 통째로 거절했다(2026-12-22 '미니' 호기)
+    const line = parseLine(at('line'), this.lines);
+    if (!line) { this.skip(`호기를 알 수 없음 (값: ${text(at('line')).slice(0, 30) || '빈칸'})`, rowNumber); return; }
     if (pid) {
       if (this.seen.has(pid)) { this.duplicates++; return; }
       this.seen.add(pid);
@@ -285,7 +315,7 @@ export class MesCollector {
     const minutes = minutesOfDay(at('registeredAt')) ?? minutesOfDay(at('time'));
     this.pieces.push({
       pid, wo, no, date,
-      line: parseLine(at('line')),
+      line,
       shift: shiftOf(minutes),
       qty: Number.isInteger(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1,
       product: text(at('product')),

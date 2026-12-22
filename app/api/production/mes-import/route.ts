@@ -6,6 +6,7 @@ import { isIsoDate } from '@/lib/production/daily-report';
 import { isMissingTable } from '@/lib/production/bokcheung-store';
 import { fetchMesDailyTotals, toMesRow } from '@/lib/production/mes-db';
 import { MES_COMMIT_ENABLED, MES_TABLE, mesLookupNumbers, mesOrderKey, resolveMesOrders, type MesGroup } from '@/lib/production/mes';
+import { checkMesGroups } from '@/lib/production/mes-groups';
 import {
   fullerRemark, logArea, matchMesItems, otherKey, planMesOrders, planOtherOrderMes, type MesOrderLog, type PlanItemRef,
 } from '@/lib/production/mes-orders';
@@ -31,6 +32,7 @@ const MAX_ORDER_GROUPS = 8000;
  *        1) 작업의뢰서(작업계획서)가 있는 의뢰번호만 — 가로 · 세로가 같은 품목에 생산 기록을 붙인다(attachToOrders).
  *           작업의뢰서는 만들지 않는다(2026-12-14 김태윤 이사님: 계획과 실적은 따로 올린다).
  *        2) 기간(from–to) 안의 줄을 MES 실적 표에 덮어쓴다 — 생산일지의 MES 줄. 의뢰서가 없는 번호도 여기에는 남는다.
+ *        호기가 잘못된 줄은 그 줄만 빼고 badLines 로 돌려준다(checkMesGroups, 2026-12-22 '미니' 호기).
  * 생산 입력 권한이 있어야 한다.
  */
 async function guard() {
@@ -103,8 +105,12 @@ export async function POST(request: NextRequest) {
 
   if (body?.mode === 'orders') {
     if (!MES_COMMIT_ENABLED) return NextResponse.json({ error: '시험 단계라 아직 등록하지 않습니다.' }, { status: 403 });
-    const groups = parseGroups(body.groups, MAX_ORDER_GROUPS);
-    if (typeof groups === 'string') return NextResponse.json({ error: groups }, { status: 400 });
+    const checked = checkMesGroups(body.groups, MAX_ORDER_GROUPS);
+    if (typeof checked === 'string') return NextResponse.json({ error: checked }, { status: 400 });
+    const { groups, badLines } = checked;
+    if (groups.length === 0) {
+      return NextResponse.json({ orders: 0, logs: 0, attachedQty: 0, missingOrders: [], missingItems: [], manualKept: 0, cappedQty: 0, remarksFilled: 0, saved: 0, quantity: 0, badLines });
+    }
     if (new Set(groups.map(x => x.wo)).size > MAX_ORDER_NUMBERS) {
       return NextResponse.json({ error: `한 번에 의뢰번호 ${MAX_ORDER_NUMBERS}건까지 보낼 수 있습니다.` }, { status: 400 });
     }
@@ -115,7 +121,7 @@ export async function POST(request: NextRequest) {
     try {
       const made = await attachToOrders(supabase, groups, g.user.id);
       const saved = await saveSeen(supabase, groups.filter(x => x.date >= from && x.date <= to), g.user.id, file);
-      return NextResponse.json({ ...made, ...saved });
+      return NextResponse.json({ ...made, ...saved, badLines });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : '생산 실적을 붙이지 못했습니다.' }, { status: 500 });
     }
@@ -139,29 +145,6 @@ async function saveSeen(supabase: Db, groups: MesGroup[], userId: string, file: 
     if (error) throw new Error(isMissingTable(error) ? 'MES 실적 표가 아직 없습니다. 관리자에게 알려 주세요.' : error.message);
   }
   return { saved: rows.length, quantity: rows.reduce((s, r) => s + r.quantity, 0) };
-}
-
-/** 화면이 보낸 묶음을 다시 확인한다 — 틀리면 까닭 글 */
-function parseGroups(input: unknown, max: number): MesGroup[] | string {
-  const raw = Array.isArray(input) ? (input as Partial<MesGroup>[]) : [];
-  if (raw.length === 0 || raw.length > max) return `한 번에 ${max}줄까지 보낼 수 있습니다.`;
-  const str = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
-  const out: MesGroup[] = [];
-  for (const x of raw) {
-    const wo = mesOrderKey(x?.wo);
-    const ok = wo && Number.isInteger(x.no) && x.no! > 0 && x.no! < 100_000 && typeof x.date === 'string' && isIsoDate(x.date)
-      && Number.isInteger(x.line) && x.line! >= 1 && x.line! <= 99 && (x.shift === 'day' || x.shift === 'night')
-      && Number.isInteger(x.scanned) && x.scanned! >= 0 && Number.isInteger(x.filled) && x.filled! >= 0
-      && x.scanned! + x.filled! > 0 && x.scanned! + x.filled! <= 100_000
-      && Number.isFinite(Number(x.width ?? 0)) && Number.isFinite(Number(x.height ?? 0));
-    if (!ok) return '보낸 실적 중 형식이 맞지 않는 줄이 있습니다.';
-    out.push({
-      wo: wo!, no: x.no!, date: x.date!, line: x.line!, shift: x.shift!, scanned: x.scanned!, filled: x.filled!,
-      width: Math.round(Number(x.width) || 0), height: Math.round(Number(x.height) || 0),
-      product: str(x.product, 200), customer: str(x.customer, 200), site: str(x.site, 300), remark: str(x.remark, 300),
-    });
-  }
-  return out;
 }
 
 type Db = ReturnType<typeof createServiceRoleClient>;
